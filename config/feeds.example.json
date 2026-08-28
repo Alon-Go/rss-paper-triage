@@ -1,0 +1,418 @@
+{
+  "Science": {
+    "issn": "0036-8075",
+    "publisher": "American Association for the Advancement of Science",
+    "rss_url": "https://www.science.org/action/showFeed?type=etoc&feed=rss&jc=science",
+    "verified": true,
+    "note": "39 entries",
+    "homepage": "http://www.sciencemag.org/"
+  },
+  "Nature": {
+    "issn": "0028-0836",
+    "publisher": "Nature Portfolio",
+    "rss_url": "https://www.nature.com/nature.rss",
+    "verified": true,
+    "note": "75 entries",
+    "homepage": "https://www.nature.com/nature/"
+  },
+  "PNAS": {
+    "issn": "0027-8424",
+    "publisher": "National Academy of Sciences",
+    "rss_url": "https://www.pnas.org/action/showFeed?type=etoc&feed=rss&jc=pnas",
+    "verified": true,
+    "note": "121 entries",
+    "homepage": "http://www.pnas.org/"
+  },
+  "ACM Transactions on Computer-Human Interaction (TOCHI)": {
+    "issn": "1073-0516",
+    "publisher": "Association for Computing Machinery",
+    "rss_url": "https://dl.acm.org/action/showFeed?type=etoc&feed=rss&jc=tochi",
+    "verified": true,
+    "note": "11 entries",
+    "homepage": "http://tochi.acm.org/"
+  },
+  "International Journal of Human-Computer Studies (IJHCS)": {
+    "issn": "1071-5819",
+    "publisher": "Elsevier BV",
+    "rss_url": "https://rss.sciencedirect.com/publication/science/10715819",
+    "verified": true,
+    "note": "34 entries",
+    "homepage": "https://www.journals.elsevier.com/international-journal-of-human-computer-studies"
+  },
+  "International Journal of Human-Computer Interaction (IJHCI)": {
+    "issn": "1044-7318",
+    "publisher": "Taylor & Francis",
+    "rss_url": "https://www.tandfonline.com/feed/rss/hihc20",
+    "verified": true,
+    "note": "855 entries",
+    "homepage": "https://www.tandfonline.com/toc/hihc20/current"
+  },
+  "ACM Transactions on Interactive Intelligent Systems (TIIS)": {
+    "issn": "2160-6455",
+    "publisher": "Association for Computing Machinery",
+    "rss_url": "https://dl.acm.org/action/showFeed?type=etoc&feed=rss&jc=tiis",
+    "verified": true,
+    "note": "7 entries",
+    "homepage": "http://tiis.acm.org"
+  },
+  "Proceedings of the ACM on Human-Computer Interaction (PACMHCI)": {
+    "issn": "2573-0142",
+    "publisher": "Association for Computing Machinery",
+    "rss_url": "https://dl.acm.org/action/showFeed?type=etoc&feed=rss&jc=pacmhci",
+    "verified": true,
+    "note": "29 entries",
+    "homepage": "https://dl.acm.org/citation.cfm?id=3120954"
+  },
+  "Computers in Human Behavior": {
+    "issn": "0747-5632",
+    "publisher": "Elsevier BV",
+    "rss_url": "https://rss.sciencedirect.com/publication/science/07475632",
+    "verified": true,
+    "note": "50 entries",
+    "homepage": "https://www.journals.elsevier.com/computers-in-human-behavior"
+  },
+  "Behaviour & Information Technology (BIT)": {
+    "issn": "0144-929X",
+    "publisher": "Taylor & Francis",
+    "rss_url": "https://www.tandfonline.com/feed/rss/tbit20",
+    "verified": true,
+    "note": "271 entries",
+    "homepage": "https://www.tandfonline.com/toc/tbit20/current"
+  },
+  "User Modeling and User-Adapted Interaction (UMUAI)": {
+    "issn": "0924-1868",
+    "publisher": "Springer Science+Business Media",
+    "rss_url": "https://link.springer.com/search.rss?query=&facet-journal-id=11257",
+    "verified": true,
+    "note": "20 entries",
+    "homepage": "https://www.springer.com/journal/11257"
+  },
+  "Annual Review of Psychology": {
+    "issn": "0066-4308",
+    "publisher": "Annual Reviews",
+    "rss_url": "https://www.annualreviews.org/rss/content/journals/psych/latestarticles?fmt=rss",
+    "verified": true,
+    "note": "25 entries",
+    "homepage": "http://www.annualreviews.org/journal/psych"
+  },
+  "Psychological Bulletin (APA)": {
+    "issn": "0033-2909",
+    "publisher": "American Psychological Association",
+    "rss_url": "https://content.apa.org/journals/bul.rss",
+    "verified": true,
+    "note": "4 entries",
+    "homepage": "http://www.apa.org/pubs/journals/bul/index.aspx"
+  },
+  "Psychological Review (APA)": {
+    "issn": "0033-295X",
+    "publisher": "American Psychological Association",
+    "rss_url": "https://content.apa.org/journals/rev.rss",
+    "verified": true,
+    "note": "9 entries",
+    "homepage": "http://www.apa.org/pubs/journals/rev/"
+  },
+  "Psychological Science (APS)": {
+    "issn": "0956-7976",
+    "publisher": "SAGE Publishing",
+    "rss_url": "https://journals.sagepub.com/action/showFeed?type=etoc&feed=rss&jc=pss",
+    "verified": true,
+    "note": "13 entries",
+    "homepage": "http://pss.sagepub.com/"
+  },
+  "Behavioral and Brain Sciences (BBS)": {
+    "issn": "0140-525X",
+    "publisher": "Cambridge University Press",
+    "rss_url": "https://www.cambridge.org/core/rss/product/id/33B3051C485F2A27AC91F4A9BA87E6A6",
+    "verified": true,
+    "note": "100 entries",
+    "homepage": "http://journals.cambridge.org/action/displayJournal?jid=BBS"
+  },
+  "Nature Human Behaviour": {
+    "issn": "2397-3374",
+    "publisher": "Nature Portfolio",
+    "rss_url": "https://www.nature.com/nathumbehav.rss",
+    "verified": true,
+    "note": "8 entries",
+    "homepage": "https://www.nature.com/nathumbehav/"
+  },
+  "Perspectives on Psychological Science (APS)": {
+    "issn": "1745-6916",
+    "publisher": "SAGE Publishing",
+    "rss_url": "https://journals.sagepub.com/action/showFeed?type=etoc&feed=rss&jc=pps",
+    "verified": true,
+    "note": "13 entries",
+    "homepage": "http://www.sagepub.com/journals/Journal201964/title"
+  },
+  "Trends in Cognitive Sciences (TiCS)": {
+    "issn": "1364-6613",
+    "publisher": "Elsevier BV",
+    "rss_url": "https://rss.sciencedirect.com/publication/science/13646613",
+    "verified": true,
+    "note": "54 entries",
+    "homepage": "https://www.sciencedirect.com/journal/trends-in-cognitive-sciences"
+  },
+  "Cognition": {
+    "issn": "0010-0277",
+    "publisher": "Elsevier BV",
+    "rss_url": "https://rss.sciencedirect.com/publication/science/00100277",
+    "verified": true,
+    "note": "37 entries",
+    "homepage": "https://www.journals.elsevier.com/cognition"
+  },
+  "Cognitive Psychology": {
+    "issn": "0010-0285",
+    "publisher": "Elsevier BV",
+    "rss_url": "https://rss.sciencedirect.com/publication/science/00100285",
+    "verified": true,
+    "note": "17 entries",
+    "homepage": "https://www.journals.elsevier.com/cognitive-psychology"
+  },
+  "Cognitive Science": {
+    "issn": "0364-0213",
+    "publisher": "Wiley",
+    "rss_url": "https://onlinelibrary.wiley.com/action/showFeed?type=etoc&feed=rss&jc=15516709",
+    "verified": true,
+    "note": "6 entries",
+    "homepage": "https://onlinelibrary.wiley.com/journal/15516709"
+  },
+  "Journal of Memory and Language (JML)": {
+    "issn": "0749-596X",
+    "publisher": "Elsevier BV",
+    "rss_url": "https://rss.sciencedirect.com/publication/science/0749596X",
+    "verified": true,
+    "note": "21 entries",
+    "homepage": "http://www.elsevier.com/locate/jml"
+  },
+  "Psychonomic Bulletin & Review": {
+    "issn": "1069-9384",
+    "publisher": "Springer Science+Business Media",
+    "rss_url": "https://link.springer.com/search.rss?query=&facet-journal-id=13423",
+    "verified": true,
+    "note": "20 entries",
+    "homepage": "https://link.springer.com/journal/13423"
+  },
+  "Memory & Cognition": {
+    "issn": "0090-502X",
+    "publisher": "Springer Science+Business Media",
+    "rss_url": "https://link.springer.com/search.rss?query=&facet-journal-id=13421",
+    "verified": true,
+    "note": "20 entries",
+    "homepage": "https://link.springer.com/journal/13421"
+  },
+  "Journal of Cognitive Neuroscience (JoCN)": {
+    "issn": "0898-929X",
+    "publisher": "The MIT Press",
+    "rss_url": "",
+    "verified": false,
+    "note": "no RSS link found on homepage http://www.mitpressjournals.org/loi/jocn",
+    "homepage": "http://www.mitpressjournals.org/loi/jocn"
+  },
+  "Social Cognitive and Affective Neuroscience (SCAN)": {
+    "issn": "1749-5016",
+    "publisher": "University of Oxford",
+    "rss_url": "",
+    "verified": false,
+    "note": "no RSS link found on homepage http://scan.oxfordjournals.org/",
+    "homepage": "http://scan.oxfordjournals.org/"
+  },
+  "Journal of Personality and Social Psychology (JPSP - APA)": {
+    "issn": "0022-3514",
+    "publisher": "American Psychological Association",
+    "rss_url": "https://content.apa.org/journals/psp.rss",
+    "verified": true,
+    "note": "9 entries",
+    "homepage": "http://www.apa.org/pubs/journals/psp/"
+  },
+  "Personality and Social Psychology Review (PSPR)": {
+    "issn": "1088-8683",
+    "publisher": "SAGE Publishing",
+    "rss_url": "https://journals.sagepub.com/action/showFeed?type=etoc&feed=rss&jc=psr",
+    "verified": true,
+    "note": "15 entries",
+    "homepage": "http://psr.sagepub.com/"
+  },
+  "Personality and Social Psychology Bulletin (PSPB)": {
+    "issn": "0146-1672",
+    "publisher": "SAGE Publishing",
+    "rss_url": "https://journals.sagepub.com/action/showFeed?type=etoc&feed=rss&jc=psp",
+    "verified": true,
+    "note": "216 entries",
+    "homepage": "http://psp.sagepub.com/"
+  },
+  "Journal of Experimental Social Psychology (JESP)": {
+    "issn": "0022-1031",
+    "publisher": "Elsevier BV",
+    "rss_url": "https://rss.sciencedirect.com/publication/science/00221031",
+    "verified": true,
+    "note": "23 entries",
+    "homepage": "http://www.elsevier.com/wps/find/journaldescription.cws_home/622874/description#description"
+  },
+  "Annual Review of Clinical Psychology": {
+    "issn": "1548-5943",
+    "publisher": "Annual Reviews",
+    "rss_url": "https://www.annualreviews.org/rss/content/journals/clinpsy/latestarticles?fmt=rss",
+    "verified": true,
+    "note": "25 entries",
+    "homepage": "http://www.annualreviews.org/journal/clinpsy"
+  },
+  "Clinical Psychology Review": {
+    "issn": "0272-7358",
+    "publisher": "Elsevier BV",
+    "rss_url": "https://rss.sciencedirect.com/publication/science/02727358",
+    "verified": true,
+    "note": "22 entries",
+    "homepage": "https://www.journals.elsevier.com/clinical-psychology-review"
+  },
+  "Journal of Consulting and Clinical Psychology (JCCP - APA)": {
+    "issn": "0022-006X",
+    "publisher": "American Psychological Association",
+    "rss_url": "https://content.apa.org/journals/ccp.rss",
+    "verified": true,
+    "note": "6 entries",
+    "homepage": "http://www.apa.org/pubs/journals/ccp/index.aspx"
+  },
+  "Journal of Psychopathology and Clinical Science": {
+    "issn": "2769-7541",
+    "publisher": "American Psychological Association",
+    "rss_url": "https://content.apa.org/journals/abn.rss",
+    "verified": true,
+    "note": "18 entries",
+    "homepage": ""
+  },
+  "Behaviour Research and Therapy": {
+    "issn": "0005-7967",
+    "publisher": "Elsevier BV",
+    "rss_url": "https://rss.sciencedirect.com/publication/science/00057967",
+    "verified": true,
+    "note": "33 entries",
+    "homepage": "https://www.journals.elsevier.com/behaviour-research-and-therapy"
+  },
+  "Educational Psychologist": {
+    "issn": "0046-1520",
+    "publisher": "Routledge",
+    "rss_url": "https://www.tandfonline.com/feed/rss/hedp20",
+    "verified": true,
+    "note": "7 entries",
+    "homepage": "https://www.tandfonline.com/toc/hedp20/current"
+  },
+  "JEP: General": {
+    "issn": "0096-3445",
+    "publisher": "American Psychological Association",
+    "rss_url": "https://content.apa.org/journals/xge.rss",
+    "verified": true,
+    "note": "16 entries",
+    "homepage": "http://www.apa.org/pubs/journals/xge/index.aspx"
+  },
+  "JEP: Learning, Memory, and Cognition": {
+    "issn": "0278-7393",
+    "publisher": "American Psychological Association",
+    "rss_url": "https://content.apa.org/journals/xlm.rss",
+    "verified": true,
+    "note": "14 entries",
+    "homepage": "http://www.apa.org/pubs/journals/xlm/index.aspx"
+  },
+  "JEP: Human Perception and Performance": {
+    "issn": "0096-1523",
+    "publisher": "American Psychological Association",
+    "rss_url": "https://content.apa.org/journals/xhp.rss",
+    "verified": true,
+    "note": "8 entries",
+    "homepage": "http://www.apa.org/pubs/journals/xhp/index.aspx"
+  },
+  "JEP: Applied": {
+    "issn": "1076-898X",
+    "publisher": "American Psychological Association",
+    "rss_url": "https://content.apa.org/journals/xap.rss",
+    "verified": true,
+    "note": "12 entries",
+    "homepage": "http://www.apa.org/pubs/journals/xap/index.aspx"
+  },
+  "Consciousness and Cognition": {
+    "issn": "1053-8100",
+    "publisher": "Elsevier BV",
+    "rss_url": "https://rss.sciencedirect.com/publication/science/10538100",
+    "verified": true,
+    "note": "22 entries",
+    "homepage": "https://www.journals.elsevier.com/consciousness-and-cognition"
+  },
+  "Neuroscience of Consciousness": {
+    "issn": "2057-2107",
+    "publisher": "University of Oxford",
+    "rss_url": "",
+    "verified": false,
+    "note": "no RSS link found on homepage https://academic.oup.com/nc",
+    "homepage": "https://academic.oup.com/nc"
+  },
+  "Journal of Consciousness Studies": {
+    "issn": "1355-8250",
+    "publisher": "Routledge",
+    "rss_url": "https://www.imprint.co.uk/feed/",
+    "verified": true,
+    "note": "10 entries",
+    "homepage": "http://www.imprint.co.uk/jcs.html"
+  },
+  "Psychology of Consciousness: Theory, Research, and Practice": {
+    "issn": "2326-5523",
+    "publisher": "American Psychological Association",
+    "rss_url": "https://content.apa.org/journals/cns.rss",
+    "verified": true,
+    "note": "8 entries",
+    "homepage": "http://www.apa.org/pubs/journals/con"
+  },
+  "Judgment and Decision Making": {
+    "issn": "1930-2975",
+    "publisher": "Cambridge University Press",
+    "rss_url": "https://www.cambridge.org/core/rss/product/id/FDD872CC2D357744AF3372313641EB91",
+    "verified": true,
+    "note": "16 entries",
+    "homepage": "https://www.cambridge.org/core/journals/judgment-and-decision-making"
+  },
+  "Journal of Behavioral Decision Making": {
+    "issn": "0894-3257",
+    "publisher": "Wiley",
+    "rss_url": "https://onlinelibrary.wiley.com/action/showFeed?type=etoc&feed=rss&jc=10990771",
+    "verified": true,
+    "note": "5 entries",
+    "homepage": "https://onlinelibrary.wiley.com/journal/10990771"
+  },
+  "Organizational Behavior and Human Decision Processes": {
+    "issn": "0749-5978",
+    "publisher": "Elsevier BV",
+    "rss_url": "https://rss.sciencedirect.com/publication/science/07495978",
+    "verified": true,
+    "note": "8 entries",
+    "homepage": "https://www.journals.elsevier.com/organizational-behavior-and-human-decision-processes"
+  },
+  "Decision": {
+    "issn": "2333-8113",
+    "publisher": "American Psychological Association",
+    "rss_url": "https://content.apa.org/journals/dec.rss",
+    "verified": true,
+    "note": "3 entries",
+    "homepage": ""
+  },
+  "Journal of Risk and Uncertainty": {
+    "issn": "0895-5646",
+    "publisher": "Springer Science+Business Media",
+    "rss_url": "https://link.springer.com/search.rss?query=&facet-journal-id=11166",
+    "verified": true,
+    "note": "20 entries",
+    "homepage": "https://www.springer.com/journal/11166"
+  },
+  "Theory and Decision": {
+    "issn": "0040-5833",
+    "publisher": "Springer Science+Business Media",
+    "rss_url": "https://link.springer.com/search.rss?query=&facet-journal-id=11238",
+    "verified": true,
+    "note": "20 entries",
+    "homepage": "http://www.springer.com/economics/economic+theory/journal/11238"
+  },
+  "Medical Decision Making": {
+    "issn": "0272-989X",
+    "publisher": "SAGE Publishing",
+    "rss_url": "https://journals.sagepub.com/action/showFeed?type=etoc&feed=rss&jc=mdma",
+    "verified": true,
+    "note": "18 entries",
+    "homepage": "http://journals.sagepub.com/home/mdm"
+  }
+}

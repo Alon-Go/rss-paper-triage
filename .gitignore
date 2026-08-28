@@ -1,0 +1,28 @@
+__pycache__/
+*.pyc
+.venv/
+venv/
+*.egg-info/
+build/
+dist/
+
+# runtime workspace — regenerated per clone, not shared source
+data/*.db
+data/*.jsonl
+data/*.json
+data/digests/*.md
+data/reports/
+!data/digests/.gitkeep
+
+# user-specific config (created by `rss-triage init`)
+config/feeds.json
+config/preferences.md
+
+# secrets
+.env
+
+.DS_Store
+Thumbs.db
+
+# stray hook-log artifact (unexpanded %USERPROFILE% writes into CWD)
+%USERPROFILE%.claudelogedits.log
