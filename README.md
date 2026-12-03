@@ -18,12 +18,14 @@ Notion ranking board ── you rate papers (Must read / Interesting / Not relev
    │                    ratings flow back and retrain the local model
    ▼
 morning audio brief ─── top papers as a ~10-minute episode (local TTS),
-                        optionally on a private YouTube playlist
+                        optionally on a private YouTube playlist or Spotify
+                        (+ its own episode for any field you follow separately)
 ```
 
 - **Onboarding from your own work.** Interest fields are typed by hand or
-  extracted by Claude from your CV, a publication list (BibTeX/text/PDF), or
-  your ORCID.
+  extracted by Claude Opus from your CV, a publication list (BibTeX/text/PDF),
+  or your ORCID. Add a single field later with a catch-up over older papers,
+  and follow any field up separately (own episode, own report).
 - **Cheap by design.** Each stage only sees what the cheaper stage before it
   let through. Claude calls run through your Claude Code login (no API key).
 - **Works on day one.** No labels needed: the local model ranks by similarity
@@ -51,7 +53,10 @@ rss-triage doctor       # what's working, what's missing, what to do next
 | `notion-setup --parent <page>` / `notion-push` / `sync-ratings` | the ranking board |
 | `scope` | rate papers in the terminal instead of Notion |
 | `brief` / `tts-setup` | the audio brief and its voice model |
+| `field add "<name>" --draft "..." [--separate]` | add one field + catch-up on older papers |
+| `field list` / `field status "<name>"` / `field follow "<name>" --separate\|--main` | follow a field up on its own |
 | `youtube-auth` / `youtube-check` | private YouTube playlist |
+| `podcast-setup` / `podcast-publish` | Spotify, via a podcast feed (public) |
 | `backfill abstracts` | fill missing abstracts from OpenAlex |
 | `digest-opus` | optional written digest of the top papers |
 

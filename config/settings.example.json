@@ -35,5 +35,17 @@
     "playlist_id": "",
     "privacy": "private",
     "color": "0x1f2a44"
+  },
+  "spotify": {
+    "enabled": false,
+    "host": "github",
+    "publish_dir": "",
+    "base_url": "",
+    "owner_email": "",
+    "title": "Research Brief",
+    "author": "",
+    "description": "Daily briefings on new research papers.",
+    "language": "en",
+    "keep_episodes": 60
   }
 }

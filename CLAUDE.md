@@ -3,7 +3,7 @@
 Guidance for Claude Code working in this repo. The user cloned it to get a
 daily, personalized research feed: journal/arXiv RSS → local relevance model
 → Haiku screen → Sonnet score → Notion ranking board → morning audio brief
-(optionally a private YouTube playlist). README.md is the overview,
+(optionally a private YouTube playlist or a Spotify podcast feed). README.md is the overview,
 HOWTO.md the manual setup.
 
 ## When the user asks to install / set up / "get this running"
@@ -34,10 +34,16 @@ source of truth for what is missing.
    - own words, or if extraction fails: write the file yourself in the
      format of `config/interests.example.md` (`## Name`, one-line
      description, `Include:` and `Exclude:` lines, items separated by `;`).
-   Show the fields and ask them to confirm or adjust. Good fields are
+   Extraction runs on Opus (`interests.EXTRACT_MODEL`) and can take a few
+   minutes. Show the fields and ask them to confirm or adjust. Good fields are
    research questions, 3-8 of them, with concrete Include items and
    near-miss Exclude items. Never put personal details (name, employer,
    email) into the fields.
+   To add ONE field later: `rss-triage field add "<name>" --draft "<their
+   sentence>" --yes` (Opus drafts it, then a catch-up scores older papers;
+   `--openalex 50` also searches OpenAlex). If they want a topic tracked on
+   its own (own episode, out of the main brief), add `--separate`, or
+   `rss-triage field follow "<name>" --separate` for an existing field.
 6. Optional preferences: if they mention method or quality preferences
    ("only experiments", "skip commentaries"), write `config/preferences.md`
    following `config/preferences.example.md`.
@@ -62,6 +68,15 @@ source of truth for what is missing.
   tokens expire after 7 days) + Desktop OAuth client JSON. Then you run
   `rss-triage youtube-auth --client-secret <path>`; they sign in in the
   browser. HOWTO.md §7 has the click-path.
+- Spotify (alternative to YouTube): Spotify has no upload API, so the brief
+  becomes a podcast feed they register once. **Tell them first that the feed
+  is public** (episodes downloadable by anyone with the URL; show listed on
+  Spotify) and get a yes. They run `gh auth login`; then you run
+  `rss-triage podcast-setup --github-repo <name> --owner-email <their email>`
+  (+ `--replace-youtube` if Spotify replaces YouTube; ask for the email,
+  it goes in the public feed), then `rss-triage podcast-publish`. Creating a
+  public GitHub repo is outward-facing: confirm the repo name with them.
+  They then add the feed URL at https://creators.spotify.com (HOWTO.md §7b).
 - Scheduling: registering a daily task is persistent; confirm the time with
   them first, then run `scripts/schedule_windows.ps1 -At HH:MM` (Windows) or
   give them the cron line from HOWTO.md §8.
@@ -74,7 +89,8 @@ optional, and offer (don't just do it) to add this note to their global
 ## Research paper triage
 I use RSS Paper Triage at <repo path>: daily research papers -> local model
 -> Haiku -> Sonnet -> Notion "Paper Ranking" board -> morning audio brief.
-Commands: `rss-triage doctor`, `rss-triage run`, `rss-triage interests --show`.
+Commands: `rss-triage doctor`, `rss-triage run`, `rss-triage interests --show`,
+`rss-triage field add "<name>" --draft "..." [--separate]`, `rss-triage field status "<name>"`.
 To change what I get, edit <repo path>/config/interests.md.
 ```
 
@@ -104,16 +120,17 @@ and `run(args) -> int`, wired in `cli.py`:
 | Module | Role |
 |---|---|
 | `config.py` | paths, `.env` loading/writing, `settings()` (defaults + `config/settings.json`) |
-| `store.py` | pipeline state in `data/feed_entries.db`: `judgments` (screen/score per paper), `notion_pages`, `briefed` |
+| `store.py` | pipeline state in `data/feed_entries.db`: `judgments` (screen/score per paper, `catchup:<field>` markers), `notion_pages`, `brief_items` (per episode: `main` or a field slug) |
 | `fetch.py`, `backfill.py`, `discover_feeds.py` | RSS + OpenAlex ingestion; 429 = stop, never a recorded miss |
-| `interests.py` | interest fields: parse, extract (CV/pubs/ORCID via Sonnet), embedding similarity |
+| `interests.py` | interest fields: parse (incl. `Follow-up: separate`), extract (CV/pubs/ORCID via Opus), embedding similarity |
+| `fields.py` | `field add/follow/catchup/status/list/remove`: one field at a time, catch-up over older papers |
 | `intake.py` | `init` onboarding |
 | `local_filter.py` | `train`: cold start by field similarity, classifier after enough labels, per-field boost |
 | `haiku_filter.py`, `sonnet_prioritize.py` | the two Claude stages; parallel `claude -p`, resumable |
 | `llm.py` | one isolated `claude -p` call (no tools, minimal system prompt), usage-limit detection |
 | `paper_fetch.py` | open full text when available, `real_abstract()` drops publisher stubs |
 | `integrations/notion.py` | board setup, push, rating sync → `feedback.py` → `data/labels.jsonl` |
-| `brief.py`, `youtube.py` | script (Claude) → Kokoro TTS → ffmpeg MP3 → private YouTube upload |
+| `brief.py`, `youtube.py`, `podcast.py` | script (Claude) → Kokoro TTS → ffmpeg MP3 (main + one per separate field) → private YouTube upload and/or podcast feed for Spotify |
 | `doctor.py` | install check + next steps |
 
 Conventions:
@@ -123,7 +140,9 @@ Conventions:
 - Every stage is idempotent and resumable through `store.py`; a new stage
   should record what it did there instead of rewriting a JSON file.
 - Optional integrations return 0 with a note when unconfigured, so
-  `rss-triage run` never fails because Notion or YouTube is off.
+  `rss-triage run` never fails because Notion, YouTube or Spotify is off.
+- `Follow-up:` lines in interests.md are routing metadata: strip them from
+  anything shown to a model or embedded (`prompt_block`, `_positive_text`).
 - Prompts are inline in the stage modules (`build_prompt`). Interest fields
   and preferences are read fresh each run; no code change to retune.
 - Tests in `tests/` must stay offline (no network, no `claude` calls).

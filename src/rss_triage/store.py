@@ -34,11 +34,12 @@ CREATE TABLE IF NOT EXISTS notion_pages (
     pushed_at TEXT NOT NULL,
     PRIMARY KEY (journal, entry_id)
 );
-CREATE TABLE IF NOT EXISTS briefed (
+CREATE TABLE IF NOT EXISTS brief_items (
     journal TEXT NOT NULL,
     entry_id TEXT NOT NULL,
+    brief_key TEXT NOT NULL,      -- 'main', or the slug of a separately followed field
     brief_date TEXT NOT NULL,
-    PRIMARY KEY (journal, entry_id)
+    PRIMARY KEY (journal, entry_id, brief_key)
 );
 """
 
@@ -56,6 +57,11 @@ def connect() -> sqlite3.Connection:
     from .fetch import get_db
     conn = get_db(config.DB_PATH)
     conn.executescript(SCHEMA)
+    # v0.2 kept one brief per paper in `briefed`; move those rows to the main brief
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='briefed'").fetchone():
+        conn.execute("INSERT OR IGNORE INTO brief_items SELECT journal, entry_id, 'main', brief_date FROM briefed")
+        conn.execute("DROP TABLE briefed")
+        conn.commit()
     return conn
 
 
@@ -110,10 +116,16 @@ def notion_keys(conn) -> dict[tuple[str, str], str]:
     return {(j, e): p for j, e, p in conn.execute("SELECT journal, entry_id, page_id FROM notion_pages")}
 
 
-def mark_briefed(conn, journal, entry_id, brief_date):
-    conn.execute("INSERT OR REPLACE INTO briefed VALUES (?,?,?)", (journal, entry_id, brief_date))
+def mark_briefed(conn, journal, entry_id, brief_date, brief_key: str = "main"):
+    conn.execute("INSERT OR REPLACE INTO brief_items VALUES (?,?,?,?)", (journal, entry_id, brief_key, brief_date))
     conn.commit()
 
 
-def briefed_keys(conn) -> set[tuple[str, str]]:
-    return {(j, e) for j, e in conn.execute("SELECT journal, entry_id FROM briefed")}
+def briefed_keys(conn, brief_key: str = "main") -> set[tuple[str, str]]:
+    return {(j, e) for j, e in conn.execute("SELECT journal, entry_id FROM brief_items WHERE brief_key = ?",
+                                            (brief_key,))}
+
+
+def last_brief_date(conn, brief_key: str) -> str | None:
+    row = conn.execute("SELECT MAX(brief_date) FROM brief_items WHERE brief_key = ?", (brief_key,)).fetchone()
+    return row[0] if row else None

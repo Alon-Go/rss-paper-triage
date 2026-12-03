@@ -20,13 +20,17 @@ Three consumers:
 Ways to create the file (all end with you reviewing it):
 
     rss-triage interests --manual                       # type fields one by one
-    rss-triage interests --from-cv path/to/cv.pdf        # extract with Claude (Sonnet)
+    rss-triage interests --from-cv path/to/cv.pdf        # extract with Claude (Opus)
     rss-triage interests --from-pubs pubs.bib            # publications list (.bib/.txt/.md/.pdf/.docx)
     rss-triage interests --orcid 0000-0002-1825-0097     # your works via OpenAlex (free)
     rss-triage interests --show                          # print the current fields
 
 Add --append to merge into an existing file instead of replacing it, and
 --yes to skip the confirmation prompt (for scripted / Claude Code use).
+To add ONE field later and follow it up on its own, see `rss-triage field -h`.
+
+A field can carry `Follow-up: separate`: it then gets its own morning
+episode and report, and its papers stay out of the main brief.
 """
 from __future__ import annotations
 
@@ -45,6 +49,7 @@ from . import config, llm
 
 HEADING_RE = re.compile(r"^##\s+(.+?)\s*$")
 MAX_SOURCE_CHARS = 60000
+EXTRACT_MODEL = "opus"   # reading a whole CV / publication list well is worth the stronger model
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -96,12 +101,14 @@ def render(fields: list[dict]) -> str:
             out.append("Include: " + "; ".join(i.strip() for i in f["include"] if i.strip()))
         if f.get("exclude"):
             out.append("Exclude: " + "; ".join(i.strip() for i in f["exclude"] if i.strip()))
+        if f.get("separate"):
+            out.append("Follow-up: separate")
         out.append("")
     return "\n".join(out).rstrip() + "\n"
 
 
 def parse_body(name: str, body: str) -> dict:
-    f = {"name": name, "description": "", "include": [], "exclude": []}
+    f = {"name": name, "description": "", "include": [], "exclude": [], "separate": False}
     desc = []
     for line in body.splitlines():
         low = line.lower()
@@ -109,6 +116,8 @@ def parse_body(name: str, body: str) -> dict:
             f["include"] += [i.strip(" .") for i in line.split(":", 1)[1].split(";") if i.strip(" .")]
         elif low.startswith("exclude:"):
             f["exclude"] += [i.strip(" .") for i in line.split(":", 1)[1].split(";") if i.strip(" .")]
+        elif low.startswith("follow-up:"):
+            f["separate"] = "separate" in low
         elif line.strip():
             desc.append(line.strip())
     f["description"] = " ".join(desc)
@@ -116,7 +125,33 @@ def parse_body(name: str, body: str) -> dict:
 
 
 def prompt_block() -> str:
-    return "\n\n".join(f"### {n}\n{b}" for n, b in load_fields())
+    return "\n\n".join(f"### {n}\n{_without_followup(b)}" for n, b in load_fields())
+
+
+def _without_followup(body: str) -> str:
+    return "\n".join(l for l in body.splitlines() if not l.lower().startswith("follow-up:"))
+
+
+def all_fields(path: Path | None = None) -> list[dict]:
+    return [parse_body(n, b) for n, b in load_fields(path)]
+
+
+def separate_fields(path: Path | None = None) -> list[str]:
+    return [f["name"] for f in all_fields(path) if f["separate"]]
+
+
+def find_field(name: str) -> str | None:
+    """Canonical spelling of a field name (case-insensitive), or None."""
+    return {n.lower(): n for n in field_names()}.get(name.strip().lower())
+
+
+def slug(name: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:40] or "field"
+
+
+def save_fields(fields: list[dict]) -> None:
+    config.INTERESTS_PATH.parent.mkdir(parents=True, exist_ok=True)
+    config.INTERESTS_PATH.write_text(render(fields), encoding="utf-8")
 
 
 def clean_tags(raw, names: list[str] | None = None) -> list[str]:
@@ -136,7 +171,8 @@ def clean_tags(raw, names: list[str] | None = None) -> list[str]:
 def _positive_text(body: str) -> str:
     """Definition without Exclude lines: MiniLM has no negation, so embedding the
     exclusions would pull exactly those papers in."""
-    return "\n".join(l for l in body.splitlines() if not l.lower().startswith("exclude:")).strip()
+    return "\n".join(l for l in body.splitlines()
+                     if not l.lower().startswith(("exclude:", "follow-up:"))).strip()
 
 
 def _normalize(m):
@@ -235,9 +271,9 @@ def extract_prompt(source_text: str, kind: str, hint: str = "") -> str:
     )
 
 
-def extract_fields(source_text: str, kind: str, model: str = "sonnet", hint: str = "") -> list[dict]:
+def extract_fields(source_text: str, kind: str, model: str = EXTRACT_MODEL, hint: str = "") -> list[dict]:
     try:
-        final = llm.run_claude(extract_prompt(source_text, kind, hint), model, EXTRACT_SYSTEM, timeout_s=300)
+        final = llm.run_claude(extract_prompt(source_text, kind, hint), model, EXTRACT_SYSTEM, timeout_s=600)
     except llm.UsageLimitHit as e:
         raise SystemExit(f"Claude usage limit hit ({e.raw_message}). Try again later or use --manual.")
     except FileNotFoundError:
@@ -298,7 +334,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     src.add_argument("--orcid", metavar="ID", help="ORCID iD; works are read from OpenAlex")
     src.add_argument("--show", action="store_true", help="print the current fields and exit")
     parser.add_argument("--hint", default="", help="extra guidance for extraction, e.g. 'focus on my AI work, skip the 2010s'")
-    parser.add_argument("--model", default="sonnet", help="model for extraction (default sonnet)")
+    parser.add_argument("--model", default=EXTRACT_MODEL, help=f"model for extraction (default {EXTRACT_MODEL})")
     parser.add_argument("--append", action="store_true", help="merge into the existing file instead of replacing it")
     parser.add_argument("--yes", action="store_true", help="write without asking")
 

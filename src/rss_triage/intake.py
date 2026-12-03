@@ -130,7 +130,7 @@ def run_interests_intake() -> None:
         "  2. Extract from my CV (PDF/DOCX/TXT)\n"
         "  3. Extract from my publication list (.bib/.txt/.md/.pdf/.docx)\n"
         "  4. Extract from my ORCID iD (free, via OpenAlex)\n"
-        "Options 2-4 use Claude (Sonnet) through your logged-in `claude` CLI; you review the result."
+        "Options 2-4 use Claude (Opus) through your logged-in `claude` CLI; you review the result."
     )
     choice = _ask("Choice", default="1")
     hint = ""

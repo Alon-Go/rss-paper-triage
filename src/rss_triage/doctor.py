@@ -112,6 +112,18 @@ def checks(online: bool = False) -> list[dict]:
         status, detail = ("ok", "token valid") if not err else ("need", err)
     add("YouTube playlist", status, detail, "rss-triage youtube-auth --client-secret <client_secret.json>  (see HOWTO.md)")
 
+    # spotify (podcast feed)
+    from . import podcast
+    why = podcast.configured()
+    add("Spotify podcast feed (public)", "ok" if not why else "optional",
+        f"feed {podcast.feed_url()}" if not why else why,
+        "rss-triage podcast-setup --github-repo <name> --owner-email <you@x>  (see HOWTO.md)")
+
+    # fields followed separately
+    sep = interests.separate_fields() if config.INTERESTS_PATH.exists() else []
+    if sep:
+        add("fields followed separately", "ok", ", ".join(sep), "")
+
     # git hygiene: secrets must stay out of the repo
     try:
         tracked = subprocess.run(["git", "ls-files"], cwd=config.REPO_ROOT, capture_output=True, text=True,

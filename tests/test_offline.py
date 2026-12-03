@@ -160,3 +160,73 @@ def test_cli_builds():
                 "prioritize-sonnet", "notion-push", "sync-ratings", "brief --script-only", "tts-setup",
                 "youtube-check", "scope", "notion-setup --parent x", "youtube-auth"]:
         parser.parse_args(cmd.split())
+
+
+def _paper(conn, i, title, score, fields):
+    conn.execute("INSERT INTO entries (journal, feed_url, entry_id, title, link, summary, fetched_at)"
+                 " VALUES ('J', 'f', ?, ?, 'http://x', 'abstract text', ?)", (f"e{i}", title, store.now_iso()))
+    store.record(conn, "J", f"e{i}", "score", model="sonnet", score=score, why="w", fields=fields)
+
+
+def test_separate_field_followup_and_brief_selection(workspace):
+    fields = [dict(f) for f in FIELDS]
+    fields[1]["separate"] = True
+    interests.save_fields(fields)
+    assert "Follow-up: separate" in config.INTERESTS_PATH.read_text(encoding="utf-8")
+    assert interests.separate_fields() == ["Sleep"]
+    assert interests.find_field("sleep") == "Sleep"
+    assert "Follow-up" not in interests.prompt_block()           # never shown to Haiku/Sonnet
+    assert "Follow-up" not in interests._positive_text(interests.load_fields()[1][1])
+
+    conn = store.connect()
+    _paper(conn, 1, "Trust paper", 1.8, ["Trust in AI"])
+    _paper(conn, 2, "Sleep paper", 1.9, ["Sleep"])
+    _paper(conn, 3, "Both paper", 1.5, ["Trust in AI", "Sleep"])
+    sep = interests.separate_fields()
+    main = [p["title"] for p in brief.select_papers(conn, 5, 1.0, 7, separate=sep)]
+    assert main == ["Trust paper", "Both paper"]                  # sleep-only paper stays out of the main brief
+    own = [p["title"] for p in brief.select_papers(conn, 5, 1.0, 7, field="Sleep", separate=sep)]
+    assert own == ["Sleep paper", "Both paper"]
+    store.mark_briefed(conn, "J", "e2", "2026-01-01", brief.brief_key("Sleep"))
+    assert [p["title"] for p in brief.select_papers(conn, 5, 1.0, 7, field="Sleep")] == ["Both paper"]
+    assert store.last_brief_date(conn, "sleep") == "2026-01-01"
+    assert store.briefed_keys(conn) == set()                      # main brief tracked separately
+    conn.close()
+
+
+def test_briefed_table_migrates(workspace):
+    import sqlite3
+    conn = store.connect()
+    conn.execute("CREATE TABLE briefed (journal TEXT, entry_id TEXT, brief_date TEXT)")
+    conn.execute("INSERT INTO briefed VALUES ('J', 'old', '2025-12-01')")
+    conn.commit()
+    conn.close()
+    conn = store.connect()
+    assert store.briefed_keys(conn) == {("J", "old")}
+    assert not conn.execute("SELECT 1 FROM sqlite_master WHERE name='briefed'").fetchone()
+    conn.close()
+
+
+def test_podcast_feed_xml():
+    from xml.etree import ElementTree as ET
+    from rss_triage import podcast
+    c = dict(config.DEFAULT_SETTINGS["spotify"], base_url="https://u.github.io/pod/", owner_email="a@b.org",
+             title="Brief & <News>")
+    xml = podcast.feed_xml(c, [{"guid": "g1", "file": "brief-2026-01-01.mp3", "title": "Ep 1 & more",
+                                "description": "d", "bytes": 123, "seconds": 60,
+                                "pub_date": "Thu, 01 Jan 2026 06:00:00 +0000"}])
+    root = ET.fromstring(xml)                                     # well-formed despite & and <
+    ch = root.find("channel")
+    assert ch.find("title").text == "Brief & <News>"
+    enc = ch.find("item/enclosure")
+    assert enc.get("url") == "https://u.github.io/pod/episodes/brief-2026-01-01.mp3"
+    assert enc.get("type") == "audio/mpeg" and enc.get("length") == "123"
+    itunes = "{http://www.itunes.com/dtds/podcast-1.0.dtd}"
+    assert ch.find(f"{itunes}image").get("href") == "https://u.github.io/pod/cover.jpg"
+    assert ch.find(f"{itunes}owner/{itunes}email").text == "a@b.org"
+
+
+def test_extraction_uses_opus():
+    import inspect
+    assert interests.EXTRACT_MODEL == "opus"
+    assert inspect.signature(interests.extract_fields).parameters["model"].default == "opus"

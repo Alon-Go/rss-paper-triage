@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """rss-triage — journal RSS feeds -> local filter -> Haiku screen -> Sonnet score
--> Notion ranking board -> morning audio brief (optionally on a private YouTube playlist).
+-> Notion ranking board -> morning audio brief (optionally on a private YouTube playlist
+or a Spotify podcast feed).
 
 Start here:   rss-triage init      then   rss-triage doctor
 Every day:    rss-triage run
@@ -29,6 +30,8 @@ from . import (
     scope,
     sonnet_prioritize,
     youtube,
+    fields,
+    podcast,
 )
 from .integrations import notion
 
@@ -68,7 +71,7 @@ def run_full_pipeline(args: argparse.Namespace) -> int:
         ("notion push", notion.run_push, ns(min_score=None, dry_run=False), False),
     ]
     if not args.no_brief:
-        steps.append(("audio brief", brief.run, ns(n=None, min_score=None, script_only=False,
+        steps.append(("audio brief", brief.run, ns(n=None, min_score=None, field=None, script_only=False,
                                                    no_upload=args.no_upload, force=False), False))
     failures = []
     for name, fn, step_args, required in steps:
@@ -91,7 +94,7 @@ def add_run_arguments(p: argparse.ArgumentParser) -> None:
     p.add_argument("--limit", type=int, default=None, help="cap papers per LLM stage (testing)")
     p.add_argument("--workers", type=int, default=3, help="parallel claude calls")
     p.add_argument("--no-brief", action="store_true", help="skip the audio brief")
-    p.add_argument("--no-upload", action="store_true", help="build the brief but don't upload to YouTube")
+    p.add_argument("--no-upload", action="store_true", help="build the brief but don't upload (YouTube/Spotify)")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -102,6 +105,7 @@ def build_parser() -> argparse.ArgumentParser:
     # setup
     _module(sub, "init", intake, "onboarding: feeds, interest fields, preferences")
     _module(sub, "interests", interests, "create/update interest fields (manual, CV, publications, ORCID)")
+    _module(sub, "field", fields, "add one field + catch-up, follow a field separately, field status")
     _module(sub, "doctor", doctor, "check the install and print the next steps")
     _add(sub, "notion-setup", notion.add_setup_arguments, notion.run_setup,
          "create the Notion ranking board under a page you shared with your integration", notion.__doc__)
@@ -109,6 +113,10 @@ def build_parser() -> argparse.ArgumentParser:
     _add(sub, "youtube-auth", youtube.add_auth_arguments, youtube.run_auth,
          "connect a YouTube channel and create the private playlist", youtube.__doc__)
     _add(sub, "youtube-check", youtube.add_check_arguments, youtube.run_check, "test the YouTube token")
+    _add(sub, "podcast-setup", podcast.add_setup_arguments, podcast.run_setup,
+         "Spotify: publish the briefs as a podcast feed (PUBLIC) instead of / besides YouTube", podcast.__doc__)
+    _add(sub, "podcast-publish", podcast.add_publish_arguments, podcast.run_publish,
+         "(re)publish every brief MP3 to the podcast feed")
 
     # daily
     _add(sub, "run", add_run_arguments, run_full_pipeline, "the daily chain (fetch -> ... -> brief)",

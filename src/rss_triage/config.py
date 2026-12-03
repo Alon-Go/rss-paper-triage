@@ -135,6 +135,18 @@ DEFAULT_SETTINGS = {
         "privacy": "private",       # private | unlisted
         "color": "0x1f2a44",
     },
+    "spotify": {                    # a podcast RSS feed Spotify reads (PUBLIC); see `rss-triage podcast-setup -h`
+        "enabled": False,
+        "host": "github",           # github (GitHub Pages repo) | folder (any web-served folder)
+        "publish_dir": "",
+        "base_url": "",
+        "owner_email": "",          # Spotify sends the verification code here; appears in the feed
+        "title": "Research Brief",
+        "author": "",
+        "description": "Daily briefings on new research papers.",
+        "language": "en",
+        "keep_episodes": 60,
+    },
 }
 
 

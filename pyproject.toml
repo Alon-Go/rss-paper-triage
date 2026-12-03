@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "rss-paper-triage"
-version = "0.2.0"
+version = "0.3.0"
 description = "Journal RSS feeds -> local relevance model -> Claude Haiku screen -> Sonnet score -> Notion ranking board -> morning audio brief on a private YouTube playlist."
 readme = "README.md"
 requires-python = ">=3.10"

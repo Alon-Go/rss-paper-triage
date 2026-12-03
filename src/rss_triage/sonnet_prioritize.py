@@ -77,14 +77,24 @@ def run(args: argparse.Namespace) -> int:
     if not llm.claude_available():
         print("The `claude` CLI is not on PATH. Install Claude Code and run `claude` once to log in.")
         return 1
-    profile = config.reader_profile_text()
-    names = interests.field_names()
-
     conn = store.connect()
     todo = store.paper_rows(conn, "s.relevant = 1 AND c.score IS NULL")
     if args.limit:
         todo = todo[: args.limit]
     print(f"Scoring {len(todo)} screened papers with {model}.")
+    scored, failed = score_papers(conn, todo, model, args.workers, args.dry_run)
+    rows = write_prioritized(conn, args.out_path)
+    conn.close()
+    print(f"\n{scored} scored, {failed} failed this run. {len(rows)} recent scored papers -> {args.out_path}")
+    return 0
+
+
+def score_papers(conn, todo: list[dict], model: str, workers: int = 3, dry_run: bool = False) -> tuple[int, int]:
+    """Sonnet-scores `todo` (rows from store.paper_rows) and records each result
+    (stage 'score', replacing an older score). Returns (scored, failed).
+    Stops cleanly on a usage limit or Ctrl-C; what was scored is kept."""
+    profile = config.reader_profile_text()
+    names = interests.field_names()
 
     def call(paper):
         # each thread uses its own connection for the text cache
@@ -101,7 +111,7 @@ def run(args: argparse.Namespace) -> int:
 
     scored = failed = 0
     try:
-        for i, (paper, (final, parsed)) in enumerate(llm.run_parallel(todo, call, args.workers), 1):
+        for i, (paper, (final, parsed)) in enumerate(llm.run_parallel(todo, call, workers), 1):
             try:
                 score = max(0.0, min(2.0, float(parsed["score"])))
             except (TypeError, ValueError, KeyError):
@@ -112,18 +122,14 @@ def run(args: argparse.Namespace) -> int:
             tags = interests.clean_tags(parsed.get("fields"), names)
             scored += 1
             print(f"[{i}/{len(todo)}] {score:.2f}  {paper['title'][:60]}  [{', '.join(tags)}]  -- {why}")
-            if not args.dry_run:
+            if not dry_run:
                 store.record(conn, paper["journal"], paper["entry_id"], "score", model=model, score=score,
                              why=why, fields=tags, tokens=llm.total_tokens((final or {}).get("usage")))
     except llm.UsageLimitHit as e:
         print(f"\nHit Claude's usage limit: {e.raw_message}. Scores so far are saved; re-run later to continue.")
     except KeyboardInterrupt:
         print("\nInterrupted. Scores so far are saved.")
-
-    rows = write_prioritized(conn, args.out_path)
-    conn.close()
-    print(f"\n{scored} scored, {failed} failed this run. {len(rows)} recent scored papers -> {args.out_path}")
-    return 0
+    return scored, failed
 
 
 def main() -> int:

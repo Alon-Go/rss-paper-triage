@@ -278,6 +278,30 @@ def run_push(args: argparse.Namespace) -> int:
     return 1 if failed and not pushed else 0
 
 
+def refresh_scores(conn, keys: list[tuple[str, str]]) -> int:
+    """After a re-score (e.g. a field catch-up), update Score / Why / Fields on rows
+    already on the board. Only pipeline-owned columns are touched. Returns pages updated."""
+    if configured() or not keys:
+        return 0
+    pages = store.notion_keys(conn)
+    c, n = client(), 0
+    for j, e in keys:
+        page_id = pages.get((j, e))
+        rows = store.paper_rows(conn, "e.journal = ? AND e.entry_id = ?", (j, e)) if page_id else []
+        if not rows or rows[0].get("score") is None:
+            continue
+        props = page_properties(rows[0])
+        try:
+            c.update_page(page_id, {k: props[k] for k in ("Score", "Why", "Fields")})
+            n += 1
+        except (NotionError, NotionConnectionError) as err:
+            print(f"Notion update failed for {rows[0]['title'][:60]}: {err}")
+        time.sleep(REQUEST_GAP_S)
+    if n:
+        print(f"Notion: updated {n} existing rows.")
+    return n
+
+
 def mark_in_brief(link_to_page: dict, date: str) -> None:
     """Sets In Brief on the pages read out in today's brief. Errors are printed, never raised."""
     if configured():

@@ -1,7 +1,7 @@
 # How to set up and use RSS Paper Triage
 
 About 15 minutes for the core, plus ~10 minutes each for the optional
-Notion board and YouTube playlist.
+Notion board and YouTube playlist or Spotify podcast.
 
 > **Using Claude Code?** Open this folder in Claude Code and type `/onboard`,
 > or say "install this for me". Claude does every step it can (venv,
@@ -19,7 +19,9 @@ Notion board and YouTube playlist.
 | Claude Code, logged in | Haiku/Sonnet calls (uses your Claude plan, no API key) | https://code.claude.com, then run `claude` once and log in |
 | ffmpeg | audio brief only | Windows `winget install Gyan.FFmpeg` · macOS `brew install ffmpeg` · Linux `sudo apt install ffmpeg` |
 | Notion account | ranking board only | free plan works |
-| Google account with a YouTube channel | playlist only | youtube.com → create a channel |
+| Google account with a YouTube channel | YouTube playlist only | youtube.com → create a channel |
+| GitHub account + `gh` CLI | Spotify podcast only (hosts the feed) | https://cli.github.com, then `gh auth login` |
+| Spotify account | Spotify podcast only | free; https://creators.spotify.com |
 
 ## 2. Install
 
@@ -61,7 +63,8 @@ rss-triage init
    - extract from your **publication list** (.bib, text, PDF, DOCX), or
    - extract from your **ORCID iD** (reads your works from OpenAlex).
 
-   Extraction uses Claude Sonnet; you see the result before it is saved.
+   Extraction uses Claude Opus (it reads a whole CV or publication list,
+   so the strongest model is worth it); you see the result before it is saved.
    The same can be done later with
    `rss-triage interests --from-cv cv.pdf` (or `--from-pubs`, `--orcid`,
    `--manual`, and `--append` to add instead of replace).
@@ -166,6 +169,65 @@ Lets you play the brief from the YouTube app on your phone. Uploads are
    afterwards** (it's gitignored, but there's no reason to keep it).
 6. `rss-triage youtube-check` to confirm.
 
+## 7b. Spotify instead of YouTube (optional)
+
+Spotify has no upload API: it reads podcasts from an RSS feed you host. So
+the brief is published as a **podcast feed**, and you register that feed
+with Spotify once. After that every new brief shows up in Spotify by itself
+(Spotify re-reads the feed every few hours).
+
+> **Public, unlike YouTube.** A podcast feed can't be private: anyone with
+> the URL can download the episodes, and Spotify lists the show. Episodes
+> contain paper summaries and your field names (and your name if you set
+> `brief.listener_name`). Pick a neutral `--title` if that matters.
+
+1. `gh auth login` (GitHub CLI; the feed is served free by GitHub Pages).
+2. ```bash
+   rss-triage podcast-setup --github-repo my-research-podcast --owner-email you@example.org --replace-youtube
+   ```
+   Creates the **public** repo, turns on GitHub Pages, and prints the feed
+   URL (`https://<you>.github.io/my-research-podcast/feed.xml`). Drop
+   `--replace-youtube` to publish to both. Already have a web server? Use
+   `--folder DIR --base-url https://...` instead of `--github-repo`.
+3. `rss-triage podcast-publish` puts the briefs you already have online
+   (Spotify won't accept an empty feed). Open the feed URL after a minute to
+   check it loads.
+4. https://creators.spotify.com → *Get started* → add an **existing**
+   podcast → paste the feed URL → enter the code Spotify emails to
+   `--owner-email` → confirm. Review takes minutes to a day.
+
+Only the newest 60 episodes stay online (`spotify.keep_episodes`); each
+publish replaces the site's single commit, so the repo never grows. To use
+your own cover, replace `data/podcast-site/cover.jpg` (square, 1400–3000 px)
+and run `podcast-publish`.
+
+## 7c. Adding a field later, and following one up separately
+
+Add one field without redoing onboarding:
+
+```bash
+rss-triage field add "Climate and health" --draft "how heat waves affect health and mortality"
+```
+
+Opus turns your sentence into a definition with Include/Exclude lines that
+don't overlap your other fields (or pass `--include "a; b" --exclude "c"`
+yourself). You confirm, then a **catch-up** runs: the local model finds the
+papers you already have (last 365 days) closest to the new field, and Sonnet
+scores up to 40 of them with the new field in view. Add `--openalex 50` to
+also search OpenAlex once for recent papers your feeds never carried.
+
+Add `--separate` (or later `rss-triage field follow "<name>" --separate`)
+to **follow the field up separately**:
+
+- it gets its **own episode** on days it has new papers
+  (`brief-DATE-<field>.mp3`, same YouTube/Spotify target),
+- papers that fit only that field stay **out of the main brief**,
+- `rss-triage field status "<name>"` lists its ranked papers and writes
+  `data/reports/field-<name>.md`; on Notion, filter `Fields contains <name>`.
+
+`rss-triage field list` shows every field, its mode and paper count;
+`field follow "<name>" --main` folds it back; `field remove` deletes it.
+
 ## 8. Run it every morning
 
 **Windows** (PowerShell, from the repo folder):
@@ -199,6 +261,8 @@ only keys you set override the defaults):
 | `notion.push_min_score` | 0.8 | Sonnet score needed to reach the board |
 | `brief.papers` / `brief.min_score` | 5 / 1.0 | brief size and floor |
 | `youtube.privacy` | private | or `unlisted` |
+| `spotify.keep_episodes` | 60 | episodes kept in the podcast feed |
+| `spotify.title` / `author` / `description` | Research Brief | public show info (run `podcast-publish` after changing) |
 
 ## 10. Troubleshooting
 
@@ -210,6 +274,9 @@ only keys you set override the defaults):
 | A feed shows `[error]` | `rss-triage discover-feeds "Journal name"`; some publishers block bots (marked `verified: false`) |
 | YouTube `invalid_grant` | the OAuth app is in *Testing*: publish it (step 7.3), then `youtube-auth` again |
 | Notion 404 / "can't see that page" | the page isn't shared with the integration (step 5.3) |
+| Podcast feed URL gives 404 | GitHub Pages takes a minute; else repo Settings → Pages → Branch `gh-pages` / root |
+| Spotify says the feed is invalid | it needs one episode: `rss-triage podcast-publish` |
+| A followed field gets no episode | it has no new papers scored ≥ `brief.min_score`; `rss-triage field status "<name>"` |
 | Everything is "cut" by Haiku | fields too narrow or `Exclude` too broad; check `rss-triage interests --show` |
 
 `rss-triage doctor` checks all of the above in one go (`--online` also tests

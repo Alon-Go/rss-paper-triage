@@ -10,16 +10,22 @@
 3. Kokoro TTS renders it locally (free, CPU; two alternating voices), ffmpeg
    masters one MP3 with a chapter per paper.
 4. Optional: uploads to your private YouTube playlist (`rss-triage
-   youtube-auth` first) and stamps `In Brief` on the Notion board.
+   youtube-auth` first) and/or your Spotify podcast feed (`rss-triage
+   podcast-setup` first), and stamps `In Brief` on the Notion board.
 
-Output: data/briefs/YYYY-MM-DD/ (script.md, papers.json, brief-YYYY-MM-DD.mp3).
+Fields marked `Follow-up: separate` (see `rss-triage field -h`) get their own
+episode on days they have new papers, and stay out of the main one.
+
+Output: data/briefs/YYYY-MM-DD/ (script.md, papers.json, brief-YYYY-MM-DD.mp3),
+and data/briefs/YYYY-MM-DD/<field>/ for follow-up episodes.
 
 Needs: `pip install -e ".[audio]"`, `rss-triage tts-setup` (downloads the
 voice model, ~340 MB, once), and ffmpeg on PATH. Without them the script is
 still written, and the command says what is missing.
 
 Usage:
-    rss-triage brief                  # build today's episode (+ YouTube if enabled)
+    rss-triage brief                  # build today's episodes (+ YouTube / Spotify if enabled)
+    rss-triage brief --field "Sleep"  # only that field's follow-up episode
     rss-triage brief --script-only    # just write the script
     rss-triage brief --force          # rebuild today's episode
     rss-triage brief --no-upload
@@ -59,10 +65,21 @@ SYSTEM_PROMPT = (
 
 # ------------------------------------------------------------------ selection
 
-def select_papers(conn: sqlite3.Connection, n: int, min_score: float, lookback_days: int) -> list[dict]:
-    done = store.briefed_keys(conn)
+def brief_key(field: str | None) -> str:
+    return interests.slug(field) if field else "main"
+
+
+def select_papers(conn: sqlite3.Connection, n: int, min_score: float, lookback_days: int,
+                  field: str | None = None, separate: list[str] | tuple = ()) -> list[dict]:
+    """Main brief (field=None): best unbriefed papers, except those whose only fields are
+    followed separately. Field brief: best papers tagged with `field`, unbriefed in that episode."""
+    done = store.briefed_keys(conn, brief_key(field))
     rows = store.paper_rows(conn, "c.score >= ? AND c.judged_at >= ?", (min_score, store.days_ago_iso(lookback_days)))
     rows = [r for r in rows if (r["journal"], r["entry_id"]) not in done]
+    if field:
+        rows = [r for r in rows if field in r["fields"]]
+    elif separate:
+        rows = [r for r in rows if not r["fields"] or any(f not in separate for f in r["fields"])]
     rows.sort(key=lambda r: -r["score"])
     picked, titles = [], set()
     for r in rows:
@@ -78,8 +95,11 @@ def select_papers(conn: sqlite3.Connection, n: int, min_score: float, lookback_d
 
 # ------------------------------------------------------------------ script
 
-def build_prompt(papers: list[dict], s: dict) -> str:
+def build_prompt(papers: list[dict], s: dict, field: str | None = None) -> str:
     lo, hi = s["words_per_paper"]
+    focus = (f"This is a dedicated follow-up episode on ONE field, '{field}': say so in the intro, and in each "
+             "paper's last sentence relate it to that field specifically (and to the other papers in this episode "
+             "when they connect).\n") if field else ""
     name = s.get("listener_name") or ""
     blocks = []
     for i, p in enumerate(papers, 1):
@@ -92,6 +112,7 @@ def build_prompt(papers: list[dict], s: dict) -> str:
         f"Write today's research audio brief ({date.today():%A, %B %d}) covering ALL {len(papers)} papers below, "
         "best first, for a researcher with these interest fields:\n"
         f"{interests.prompt_block() or '(no fields file)'}\n\n"
+        + focus +
         "FORMAT (hard):\n"
         "- First line: [INTRO]. Then 25-40 words"
         + (f" greeting {name} by name," if name else ",")
@@ -143,8 +164,8 @@ def validate(script: str, n_papers: int, s: dict) -> list[str]:
     return problems
 
 
-def write_script(papers: list[dict], s: dict) -> str:
-    prompt = build_prompt(papers, s)
+def write_script(papers: list[dict], s: dict, field: str | None = None) -> str:
+    prompt = build_prompt(papers, s, field)
     feedback = ""
     for attempt in range(2):
         final = llm.run_claude(prompt + feedback, s["script_model"], SYSTEM_PROMPT, timeout_s=600)
@@ -257,29 +278,54 @@ def description(papers: list[dict], chapters) -> str:
 def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--n", type=int, default=None, help="papers in the brief (default settings brief.papers)")
     parser.add_argument("--min-score", type=float, default=None)
+    parser.add_argument("--field", default=None,
+                        help="build only the episode for this separately followed field (default: main + every separate field)")
     parser.add_argument("--script-only", action="store_true", help="write the script, skip audio and upload")
-    parser.add_argument("--no-upload", action="store_true", help="skip YouTube even if enabled")
+    parser.add_argument("--no-upload", action="store_true", help="skip YouTube/Spotify even if enabled")
     parser.add_argument("--force", action="store_true", help="rebuild today's brief even if it exists")
 
 
 def run(args: argparse.Namespace) -> int:
+    """Main episode, then one episode per field marked `Follow-up: separate`
+    (only on days that field has new papers)."""
     config.ensure_data_dirs()
+    separate = interests.separate_fields()
+    field = getattr(args, "field", None)
+    if field:
+        canon = interests.find_field(field)
+        if not canon:
+            print(f"No field named {field!r}.")
+            return 1
+        return build_episode(args, canon, separate)
+    rc = build_episode(args, None, separate)
+    for f in separate:
+        print(f"\n----- follow-up episode: {f} -----")
+        rc = build_episode(args, f, separate) or rc
+    return rc
+
+
+def build_episode(args: argparse.Namespace, field: str | None, separate: list[str]) -> int:
     s = config.settings()["brief"]
     today = date.today().isoformat()
-    out_dir = config.BRIEFS_DIR / today
-    mp3 = out_dir / f"brief-{today}.mp3"
+    key = brief_key(field)
+    out_dir = config.BRIEFS_DIR / today / ("" if not field else key)
+    stem = f"brief-{today}" + (f"-{key}" if field else "")
+    mp3 = out_dir / f"{stem}.mp3"
+    title = (f"{field}: research brief {date.today():%a %d %b %Y}" if field
+             else f"Research brief {date.today():%a %d %b %Y}")
     if mp3.exists() and not args.force:
-        print(f"Today's brief already exists: {mp3} (use --force to rebuild).")
-        return _upload(mp3, out_dir, args)
+        print(f"Already built: {mp3} (use --force to rebuild).")
+        return _upload(mp3, out_dir, args, title)
     if not llm.claude_available():
         print("The `claude` CLI is not on PATH; the brief script needs it.")
         return 1
 
     conn = store.connect()
-    papers = select_papers(conn, args.n or s["papers"], args.min_score if args.min_score is not None else s["min_score"],
-                           s["lookback_days"])
+    min_score = args.min_score if args.min_score is not None else s["min_score"]
+    papers = select_papers(conn, args.n or s["papers"], min_score, s["lookback_days"], field=field, separate=separate)
     if not papers:
-        print("No new papers scored high enough for a brief today. (Lower brief.min_score in config/settings.json?)")
+        print(f"No new papers{' for ' + field if field else ''} scored high enough today."
+              + ("" if field else " (Lower brief.min_score in config/settings.json?)"))
         conn.close()
         return 0
     for p in papers:
@@ -287,7 +333,7 @@ def run(args: argparse.Namespace) -> int:
     print(f"Writing a brief on {len(papers)} papers with {s['script_model']}...")
     out_dir.mkdir(parents=True, exist_ok=True)
     try:
-        script = write_script(papers, s)
+        script = write_script(papers, s, field)
     except (RuntimeError, llm.UsageLimitHit) as e:
         print(f"Could not write the script: {e}")
         conn.close()
@@ -295,6 +341,7 @@ def run(args: argparse.Namespace) -> int:
     (out_dir / "script.md").write_text(script, encoding="utf-8")
     meta = [{k: v for k, v in p.items() if not k.startswith("_")} for p in papers]
     (out_dir / "papers.json").write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
+    (out_dir / "meta.json").write_text(json.dumps({"title": title, "field": field}), encoding="utf-8")
     print(f"Script: {out_dir / 'script.md'}")
 
     if args.script_only:
@@ -307,12 +354,12 @@ def run(args: argparse.Namespace) -> int:
         return 0
     print("Rendering audio locally (Kokoro TTS)...")
     wav, chapters = render_audio(parse_script(script), papers, out_dir, s)
-    seconds = master(wav, chapters, mp3, f"Research brief {today}")
+    seconds = master(wav, chapters, mp3, title)
     (out_dir / "description.txt").write_text(description(papers, chapters), encoding="utf-8")
     print(f"Audio: {mp3} ({seconds / 60:.1f} min)")
 
     for p in papers:
-        store.mark_briefed(conn, p["journal"], p["entry_id"], today)
+        store.mark_briefed(conn, p["journal"], p["entry_id"], today, key)
     pages = {(j, e): pid for (j, e), pid in store.notion_keys(conn).items()
              if any(p["journal"] == j and p["entry_id"] == e for p in papers) and pid}
     conn.close()
@@ -321,23 +368,32 @@ def run(args: argparse.Namespace) -> int:
         notion.mark_in_brief(pages, today)
     except Exception as e:  # noqa: BLE001  Notion is optional; never fail the brief on it
         print(f"(Notion In Brief update skipped: {e})")
-    return _upload(mp3, out_dir, args)
+    return _upload(mp3, out_dir, args, title)
 
 
-def _upload(mp3, out_dir, args) -> int:
+def _upload(mp3, out_dir, args, title: str) -> int:
+    """Publishes to every enabled target (YouTube and/or Spotify podcast feed)."""
     if args.no_upload or args.script_only:
         return 0
-    from . import youtube
-    if not config.settings()["youtube"]["enabled"]:
-        return 0
     desc = (out_dir / "description.txt").read_text(encoding="utf-8") if (out_dir / "description.txt").exists() else ""
-    url, err = youtube.publish(mp3, f"Research brief {date.today():%a %d %b %Y}", desc)
-    if err:
-        print(f"YouTube upload failed: {err}")
-        return 1
-    if url:
-        print(f"YouTube: {url}")
-    return 0
+    rc = 0
+    if config.settings()["youtube"]["enabled"]:
+        from . import youtube
+        url, err = youtube.publish(mp3, title, desc)
+        if err:
+            print(f"YouTube upload failed: {err}")
+            rc = 1
+        elif url:
+            print(f"YouTube: {url}")
+    if config.settings()["spotify"]["enabled"]:
+        from . import podcast
+        url, err = podcast.publish(mp3, title, desc)
+        if err:
+            print(f"Spotify podcast publish failed: {err}")
+            rc = 1
+        elif url:
+            print(f"Podcast feed updated (Spotify picks it up within a few hours): {url}")
+    return rc
 
 
 # ------------------------------------------------------------------ tts-setup
