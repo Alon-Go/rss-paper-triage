@@ -138,3 +138,25 @@ def extract_json_object(raw_text: str | None) -> dict | None:
     except json.JSONDecodeError:
         return None
     return obj if isinstance(obj, dict) else None
+
+
+def claude_available() -> bool:
+    import shutil
+    return shutil.which("claude") is not None
+
+
+def run_parallel(items, call, workers: int = 3):
+    """Yields (item, result) as calls finish, `workers` at a time. `call(item)`
+    runs in a thread; consume results (and write to SQLite) in the caller's
+    thread. On UsageLimitHit, pending calls are cancelled and the exception is
+    re-raised after the ones already running finish."""
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+    with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
+        futures = {pool.submit(call, it): it for it in items}
+        try:
+            for fut in as_completed(futures):
+                yield futures[fut], fut.result()
+        except BaseException:
+            for f in futures:
+                f.cancel()
+            raise

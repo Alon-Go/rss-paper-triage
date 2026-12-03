@@ -1,64 +1,52 @@
 #!/usr/bin/env python3
-"""Stage 2 — Local filter: fit the free step-1 interest classifier on
-data/labels.jsonl and score every unlabeled entry.
+"""Stage 2 — Local model: free relevant / irrelevant cut before any LLM call.
 
-Reads every hand-labeled paper (from Stage 1's labels.jsonl) and every RSS
-entry (from feed_entries.db), embeds title+abstract text with a local
-sentence-embedding model, fits a logistic regression classifier on the
-embeddings, reports cross-validated performance, then scores all
-still-unlabeled entries and writes a ranked report plus a JSON handoff file
-for Stage 3.
+Runs on your machine (sentence embeddings, all-MiniLM-L6-v2, ~80 MB, CPU,
+downloaded once). Picks which recent, not-yet-screened papers go on to the
+Haiku screen. Two modes, chosen automatically:
 
-This is a linear classifier head fit on FROZEN embeddings, not a fine-tune of
-the embedding model's own weights — see PRD.md's Stage 2 "weakest point" for
-why that's the deliberate v1 choice (CPU-only, no GPU dependency, trivially
-explainable) and what it costs (a linear head can't reshape the embedding
-space, so two preferences that are close in embedding space but split by the
-reader's actual judgment are structurally unlearnable by this stage no matter
-how many labels it gets).
+- Cold start (fewer than `min_labels_for_classifier` labels, default 20):
+  papers are ranked by embedding similarity to your interest fields in
+  config/interests.md. No labels needed, so day one already works.
+- Classifier (enough labels): a logistic-regression head on the frozen
+  embeddings, trained on data/labels.jsonl (from `scope`, Notion ratings, or
+  `feedback`). Tuned for RECALL: the cut-off is calibrated by cross-validation
+  to keep `target_recall` (default 90%) of the papers you'd call interesting.
+  A false positive costs one cheap Haiku call; a false negative loses a paper.
 
-Why embeddings, not TF-IDF: measured via compare_features.py -- embeddings
-alone scored macro F1 0.560 vs. TF-IDF's 0.393 in the pipeline this project
-grew out of (43% relative improvement), and beat TF-IDF+embeddings combined
-too. Bag-of-words TF-IDF can't distinguish "AI in a restaurant-recommendation
-marketing study" from "AI and human trust" -- both share the token "AI".
-Embeddings capture that distinction. The embedding model (all-MiniLM-L6-v2,
-~80MB, downloaded once and cached locally) runs on CPU and is still
-free/local -- no API key, no per-call cost.
+In both modes each interest field also forwards its closest
+`per_field_boost` papers (above `field_floor` similarity), so a narrow field
+is never crowded out by a broad one. The total is capped at `max_surfaced`.
+All knobs live in config/settings.json ("pipeline").
 
-The model predicts P(very_not_interesting), P(interesting), P(highly_relevant)
-per paper. Ranking score = P(interesting) + 2*P(highly_relevant), so a paper
-the model is confident is "highly relevant" outranks one it's merely
-confident is "interesting" -- collapsing to a binary target would throw that
-distinction away.
-
-Optimizing for recall, not precision: missing a genuinely interesting paper
-(false negative) is worse than forwarding a boring one to Stage 3 (false
-positive) -- Stage 3 just wastes one cheap Haiku call. So instead of a fixed
-top-N cutoff, the "surfaced" list is calibrated from cross-validated
-out-of-fold probabilities to hit --target-recall (default 0.9) on
-interesting-or-above, and reports what fraction of papers that costs. Early
-on, with few labels, hitting high recall may require flagging most papers --
-that's the model telling you it doesn't have enough signal yet, not a bug.
+Writes data/reports/surfaced.json (Haiku's input) and scored_papers.md
+(human-readable, includes the most uncertain papers: label those next to
+improve the model fastest).
 
 Usage:
-    rss-triage train                    # eval + recall-calibrated surface list + 20 most uncertain
-    rss-triage train --target-recall 0.95
-    rss-triage train --uncertain 40
+    rss-triage train
+    rss-triage train --target-recall 0.95 --max 300
+    rss-triage train --all-time        # ignore the window_days limit
 """
 from __future__ import annotations
 
 import argparse
 import json
 import re
+import sqlite3
 import sys
+from collections import Counter
 
 import numpy as np
 from sklearn.linear_model import LogisticRegression
-from sklearn.model_selection import StratifiedKFold, cross_val_predict
 from sklearn.metrics import classification_report, precision_recall_curve
+from sklearn.model_selection import StratifiedKFold, cross_val_predict
 
-from . import config
+from . import config, interests, store
+from .paper_fetch import real_abstract
+
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
 _embedder = None
 
@@ -69,22 +57,21 @@ def embed_texts(texts):
     if _embedder is None:
         from sentence_transformers import SentenceTransformer
         _embedder = SentenceTransformer("all-MiniLM-L6-v2")
-    return _embedder.encode(list(texts), show_progress_bar=False, batch_size=32)
+    texts = list(texts)
+    if not texts:
+        return np.zeros((0, 384), dtype=np.float32)
+    return _embedder.encode(texts, show_progress_bar=False, batch_size=32)
 
-
-if hasattr(sys.stdout, "reconfigure"):
-    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
 LABEL_TO_INT = {"very_not_interesting": 0, "interesting": 1, "highly_relevant": 2}
 INT_TO_LABEL = {v: k for k, v in LABEL_TO_INT.items()}
 
 TAG_RE = re.compile(r"<[^>]+>")
 
-# Non-paper filler that RSS feeds include alongside real articles -- wastes
-# labeling/reading effort if it reaches the model or a human reviewer.
+# Non-paper filler that feeds include alongside real articles.
 JUNK_TITLE_RE = re.compile(
-    r"^(editorial board|advisory board|corrigendum|erratum|table of contents|contents|"
-    r"author index|subject index|acknowledg|reviewer|in memoriam|obituary)"
+    r"^(editorial board|advisory board|corrigendum|correction|erratum|retraction|table of contents|contents|"
+    r"author index|subject index|acknowledg|reviewer|in memoriam|obituary|issue information|front matter)"
     r"|\band contents$",
     re.I,
 )
@@ -97,41 +84,37 @@ def clean_html(text):
     return re.sub(r"\s+", " ", text).strip()
 
 
-def load_entries(db_path=None):
-    import sqlite3
+def load_entries(db_path=None, since: str | None = None):
+    """{(journal, entry_id): {...}} for real papers (junk titles dropped).
+    Text = title + the longer of (enriched abstract, feed summary)."""
     db_path = db_path or config.DB_PATH
     con = sqlite3.connect(db_path)
-    cur = con.cursor()
-    cur.execute("SELECT journal, entry_id, title, link, authors, summary FROM entries")
-    rows = cur.fetchall()
+    sql = "SELECT journal, entry_id, title, link, authors, summary, abstract, fetched_at FROM entries"
+    rows = con.execute(sql + (" WHERE fetched_at >= ?" if since else ""), (since,) if since else ()).fetchall()
     con.close()
     entries = {}
-    for journal, entry_id, title, link, authors, summary in rows:
-        if JUNK_TITLE_RE.match((title or "").strip()):
+    for journal, entry_id, title, link, authors, summary, abstract, fetched_at in rows:
+        if not title or JUNK_TITLE_RE.match(title.strip()):
             continue
-        text = (title or "") + ". " + clean_html(summary)
+        body = real_abstract(abstract, summary)
         entries[(journal, entry_id)] = {
-            "journal": journal,
-            "entry_id": entry_id,
-            "title": title,
-            "link": link,
-            "authors": authors,
-            "text": text,
+            "journal": journal, "entry_id": entry_id, "title": title, "link": link,
+            "authors": authors, "text": f"{title}. {body}", "fetched_at": fetched_at,
         }
     return entries
 
 
 def load_labels(labels_path=None):
+    """Latest label per paper wins (feedback appends corrections)."""
     labels_path = labels_path or config.LABELS_PATH
     labels = {}
     if labels_path.exists():
         with labels_path.open("r", encoding="utf-8") as f:
             for line in f:
                 line = line.strip()
-                if not line:
-                    continue
-                rec = json.loads(line)
-                labels[(rec["journal"], rec["entry_id"])] = rec["label"]
+                if line:
+                    rec = json.loads(line)
+                    labels[(rec["journal"], rec["entry_id"])] = rec["label"]
     return labels
 
 
@@ -140,9 +123,8 @@ def build_classifier():
 
 
 def pick_recall_threshold(y_binary, p_positive, target_recall):
-    """Lowest probability threshold whose recall >= target_recall (highest precision among ties)."""
+    """Highest probability threshold whose recall >= target_recall."""
     precision, recall, thresholds = precision_recall_curve(y_binary, p_positive)
-    # precision_recall_curve returns arrays 1 longer than thresholds (last point is recall=0,precision=1 sentinel)
     precision, recall = precision[:-1], recall[:-1]
     ok = recall >= target_recall
     if not ok.any():
@@ -152,126 +134,158 @@ def pick_recall_threshold(y_binary, p_positive, target_recall):
     return thresholds[best_idx], recall[best_idx], precision[best_idx]
 
 
+def train_classifier(entries_all, labels, target_recall):
+    """Fit on every labeled paper we still have text for.
+    Returns (clf, threshold, report_lines); clf is None when there is too little to learn from."""
+    keys = [k for k in labels if k in entries_all]
+    y = [LABEL_TO_INT[labels[k]] for k in keys]
+    counts = Counter(y)
+    lines = [f"Training on {len(keys)} labels: " + ", ".join(f"{INT_TO_LABEL[c]}={n}" for c, n in sorted(counts.items()))]
+    if len(counts) < 2 or min(counts.values()) < 2:
+        lines.append("Need at least 2 labels in each of two classes; staying in cold-start mode.")
+        return None, None, lines
+    X = embed_texts(entries_all[k]["text"] for k in keys)
+    y_binary = np.array([0 if v == 0 else 1 for v in y])
+    threshold = None
+    try:
+        n_splits = max(2, min(5, min(counts.values())))
+        cv = StratifiedKFold(n_splits=n_splits, shuffle=True, random_state=0)
+        y_pred = cross_val_predict(build_classifier(), X, y, cv=cv)
+        lines.append(f"Cross-validated ({n_splits}-fold; noisy with few labels):\n" +
+                     classification_report(y, y_pred, target_names=[INT_TO_LABEL[i] for i in sorted(set(y))],
+                                           zero_division=0))
+        if 0 in counts and len(set(y_binary)) == 2:
+            proba_cv = cross_val_predict(build_classifier(), X, y, cv=cv, method="predict_proba")
+            p_pos = 1 - proba_cv[:, sorted(set(y)).index(0)]
+            threshold, rec, prec = pick_recall_threshold(y_binary, p_pos, target_recall)
+            frac = (p_pos >= threshold).mean()
+            lines.append(f"Recall calibration: threshold={threshold:.3f} cv_recall={rec:.2f} "
+                         f"cv_precision={prec:.2f}, would forward {frac:.0%} of papers.")
+            if frac > 0.5:
+                lines.append("Weak filter so far (forwards over half). Label the 'uncertain' papers to tighten it.")
+    except ValueError as e:
+        lines.append(f"Skipped cross-validation ({e}).")
+    clf = build_classifier().fit(X, y)
+    return clf, threshold, lines
+
+
 def add_arguments(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--target-recall", type=float, default=0.9,
-                         help="minimum fraction of true interesting/highly_relevant papers the surface list must catch (default 0.9)")
-    parser.add_argument("--uncertain", type=int, default=20, help="how many most-uncertain unlabeled papers to report (good next-labeling targets)")
+    parser.add_argument("--target-recall", type=float, default=None, help="override settings pipeline.target_recall")
+    parser.add_argument("--max", dest="max_surfaced", type=int, default=None, help="override settings pipeline.max_surfaced")
+    parser.add_argument("--uncertain", type=int, default=20, help="how many most-uncertain papers to list")
+    parser.add_argument("--all-time", action="store_true", help="consider every stored paper, not only the last window_days")
 
 
 def run(args: argparse.Namespace) -> int:
     config.ensure_data_dirs()
+    s = config.settings()["pipeline"]
+    target_recall = args.target_recall or s["target_recall"]
+    max_surfaced = args.max_surfaced or s["max_surfaced"]
     report_path = config.REPORTS_DIR / "scored_papers.md"
     surfaced_path = config.REPORTS_DIR / "surfaced.json"
 
-    entries = load_entries()
+    if not config.DB_PATH.exists():
+        print("No papers yet. Run `rss-triage fetch` first.")
+        return 1
+    conn = store.connect()
+    already = store.judged_keys(conn, "screen")
+    conn.close()
+
+    entries_all = load_entries()
     labels = load_labels()
+    since = None if args.all_time else store.days_ago_iso(s["window_days"])
+    window = load_entries(since=since) if since else entries_all
+    cand_keys = [k for k in window if k not in labels and k not in already]
+    fields = interests.load_fields()
+    print(f"{len(window)} papers in the window, {len(cand_keys)} not yet labeled or screened. "
+          f"{len(labels)} labels, {len(fields)} interest fields.")
+    if not cand_keys:
+        surfaced_path.write_text("[]", encoding="utf-8")
+        print("Nothing new to screen. (Run `rss-triage fetch` for new papers.)")
+        return 0
 
-    if len(labels) < 30:
-        print(f"Only {len(labels)} labels so far -- results will be noisy. Keep running `rss-triage scope`.", file=sys.stderr)
+    report = ["# Local model results\n"]
+    clf, threshold = None, None
+    if len(labels) >= s["min_labels_for_classifier"]:
+        clf, threshold, lines = train_classifier(entries_all, labels, target_recall)
+        report += lines
+        print("\n".join(lines))
+    if clf is None:
+        if not fields:
+            print("No interest fields and not enough labels to train. Run `rss-triage interests` "
+                  "(or `rss-triage scope` to label papers) first.")
+            return 1
+        print(f"Cold start ({len(labels)} labels): ranking by similarity to your interest fields.")
+        report.append(f"Cold start ({len(labels)} labels): ranked by similarity to interest fields.")
 
-    keys = [k for k in labels if k in entries]
-    missing = [k for k in labels if k not in entries]
-    if missing:
-        print(f"Warning: {len(missing)} labeled papers not found in feed_entries.db (db rebuilt since labeling?)", file=sys.stderr)
-
-    X_text = [entries[k]["text"] for k in keys]
-    y = [LABEL_TO_INT[labels[k]] for k in keys]
-    y_binary = np.array([0 if v == 0 else 1 for v in y])  # interesting or highly_relevant = positive
-
-    from collections import Counter
-    counts = Counter(y)
-    print(f"Training on {len(keys)} labeled papers: " +
-          ", ".join(f"{INT_TO_LABEL[c]}={n}" for c, n in sorted(counts.items())))
-
-    print("Embedding labeled papers...")
-    X_emb = embed_texts(X_text)
-
-    n_splits = min(5, min(counts.values())) if counts and min(counts.values()) >= 2 else 2
-    threshold, cv_recall, cv_precision, cv_frac_flagged = None, None, None, None
-    try:
-        cv = StratifiedKFold(n_splits=n_splits, shuffle=True, random_state=0)
-        clf = build_classifier()
-        y_pred = cross_val_predict(clf, X_emb, y, cv=cv)
-        print(f"\n--- Cross-validated performance ({n_splits}-fold, n={len(keys)}) ---")
-        print("(noisy with this few labels -- directional signal, not a real benchmark)")
-        print(classification_report(y, y_pred, target_names=[INT_TO_LABEL[i] for i in sorted(set(y))], zero_division=0))
-
-        proba_cv = cross_val_predict(clf, X_emb, y, cv=cv, method="predict_proba")
-        class_index = {c: i for i, c in enumerate(sorted(set(y)))}
-        p_positive_cv = 1 - proba_cv[:, class_index.get(0, 0)]
-        threshold, cv_recall, cv_precision = pick_recall_threshold(y_binary, p_positive_cv, args.target_recall)
-        cv_frac_flagged = (p_positive_cv >= threshold).mean()
-        print(f"--- Recall calibration (target recall >= {args.target_recall:.0%}) ---")
-        print(f"threshold={threshold:.3f}  cv_recall={cv_recall:.2f}  cv_precision={cv_precision:.2f}  "
-              f"would flag {cv_frac_flagged:.0%} of papers")
-        if cv_frac_flagged > 0.5:
-            print("That's a weak filter (flagging over half of everything) -- more labels, "
-                  "especially of the 'uncertain' list below, should tighten this.")
-    except ValueError as e:
-        print(f"Skipping cross-validation ({e}) -- need more labels per class.", file=sys.stderr)
-
-    clf = build_classifier()
-    clf.fit(X_emb, y)
-
-    unlabeled_keys = [k for k in entries if k not in labels]
-    unlabeled_text = [entries[k]["text"] for k in unlabeled_keys]
-    print(f"Embedding {len(unlabeled_keys)} unlabeled papers...")
-    unlabeled_emb = embed_texts(unlabeled_text)
-    proba = clf.predict_proba(unlabeled_emb)
-    class_index = {c: i for i, c in enumerate(clf.classes_)}
-
-    scored = []
-    for k, p in zip(unlabeled_keys, proba):
-        p_very_not = p[class_index.get(0, -1)] if 0 in class_index else 0.0
-        p_interesting = p[class_index.get(1, -1)] if 1 in class_index else 0.0
-        p_highly = p[class_index.get(2, -1)] if 2 in class_index else 0.0
-        p_positive = 1 - p_very_not
-        score = p_interesting + 2 * p_highly
-        uncertainty = 1 - max(p)  # 0 = confident, higher = uncertain
-        scored.append((score, p_positive, uncertainty, k))
-
-    scored.sort(key=lambda t: -t[0])
-
-    if threshold is not None:
-        surfaced = [s for s in scored if s[1] >= threshold]
+    print(f"Embedding {len(cand_keys)} candidate papers (local, CPU)...")
+    emb = embed_texts(window[k]["text"] for k in cand_keys)
+    if fields:
+        names, sim = interests.field_similarity(emb, embed_texts, fields)
     else:
-        surfaced = scored  # no calibration possible yet -- surface everything, ranked
+        names, sim = [], np.zeros((len(cand_keys), 0))
+    best_sim = sim.max(axis=1) if sim.shape[1] else np.zeros(len(cand_keys))
 
-    by_uncertainty = sorted(scored, key=lambda t: -t[2])
-    uncertain = by_uncertainty[: args.uncertain]
+    if clf is not None:
+        proba = clf.predict_proba(emb)
+        ci = {c: i for i, c in enumerate(clf.classes_)}
+        zeros = np.zeros(len(cand_keys))
+        p_not = proba[:, ci[0]] if 0 in ci else zeros
+        p_int = proba[:, ci[1]] if 1 in ci else zeros
+        p_high = proba[:, ci[2]] if 2 in ci else zeros
+        score = p_int + 2 * p_high
+        uncertainty = 1 - proba.max(axis=1)
+        passes = (1 - p_not) >= threshold if threshold is not None else np.ones(len(cand_keys), dtype=bool)
+    else:
+        floor = s["field_floor"]
+        score = np.clip(best_sim, 0, 1) * 2      # similarity on the 0-2 display scale
+        uncertainty = 1 - np.clip(np.abs(best_sim - floor) / max(floor, 1e-6), 0, 1)
+        passes = best_sim >= floor
 
-    lines = ["# Step-1 filter results\n"]
-    lines.append(f"Trained on {len(keys)} labels ({', '.join(f'{INT_TO_LABEL[c]}={n}' for c, n in sorted(counts.items()))}). "
-                 f"Scoring {len(unlabeled_keys)} unlabeled papers.\n")
-    if threshold is not None:
-        lines.append(f"Surface threshold P(interesting-or-above) >= {threshold:.3f}, calibrated to "
-                      f"cv_recall={cv_recall:.2f} (target {args.target_recall:.0%}), cv_precision={cv_precision:.2f}.\n")
+    chosen: dict[int, list[str]] = {}
+    for i in np.argsort(-score):
+        if len(chosen) >= max_surfaced:
+            break
+        if passes[i]:
+            chosen[int(i)] = []
+    # per-field boost: each field forwards its closest papers even when outranked
+    for j, name in enumerate(names):
+        taken, seen = 0, set()
+        for i in np.argsort(-sim[:, j]):
+            if taken >= s["per_field_boost"] or sim[i, j] < s["field_floor"]:
+                break
+            t = re.sub(r"\W+", " ", window[cand_keys[i]]["title"].lower()).strip()
+            if t in seen:
+                continue
+            seen.add(t)
+            chosen.setdefault(int(i), []).append(name)
+            taken += 1
 
-    lines.append(f"\n## Surfaced for Stage 3: {len(surfaced)} of {len(unlabeled_keys)} unlabeled papers\n")
-    for score, p_pos, unc, k in surfaced:
-        e = entries[k]
-        lines.append(f"- **[{score:.2f}]** [{e['title']}]({e['link']}) — *{e['journal']}*")
+    def top_fields(i):
+        return [names[j] for j in np.argsort(-sim[i])[:3] if sim[i, j] >= s["field_floor"]] if names else []
 
-    lines.append(f"\n## {len(uncertain)} most uncertain (best next papers to label -- label these to improve the filter fastest)\n")
-    for score, p_pos, unc, k in uncertain:
-        e = entries[k]
-        lines.append(f"- **[unc={unc:.2f}, score={score:.2f}]** [{e['title']}]({e['link']}) — *{e['journal']}*")
-
-    report_path.write_text("\n".join(lines), encoding="utf-8")
-
-    surfaced_out = []
-    for score, p_pos, unc, k in surfaced:
-        e = entries[k]
-        surfaced_out.append({
-            "journal": e["journal"], "entry_id": e["entry_id"], "title": e["title"],
-            "link": e["link"], "authors": e["authors"], "local_score": round(float(score), 4),
-            "uncertainty": round(float(unc), 4),
+    surfaced = []
+    for i in sorted(chosen, key=lambda i: -score[i]):
+        e = window[cand_keys[i]]
+        surfaced.append({
+            "journal": e["journal"], "entry_id": e["entry_id"], "title": e["title"], "link": e["link"],
+            "authors": e["authors"], "local_score": round(float(score[i]), 4),
+            "uncertainty": round(float(uncertainty[i]), 4), "field_similarity": round(float(best_sim[i]), 4),
+            "likely_fields": top_fields(i), "boosted_for": chosen[i],
         })
-    surfaced_path.write_text(json.dumps(surfaced_out, indent=2, ensure_ascii=False), encoding="utf-8")
+    surfaced_path.write_text(json.dumps(surfaced, indent=2, ensure_ascii=False), encoding="utf-8")
 
-    print(f"\nWrote {report_path}")
-    print(f"Wrote {surfaced_path} ({len(surfaced_out)} candidates for `rss-triage filter-haiku`)")
-    print(f"Surfaced {len(surfaced)} of {len(unlabeled_keys)} unlabeled papers for Stage 3.")
+    report.append(f"\n## Forwarded to the Haiku screen: {len(surfaced)} of {len(cand_keys)} new papers\n")
+    for r in surfaced:
+        extra = f" (boost: {', '.join(r['boosted_for'])})" if r["boosted_for"] else ""
+        report.append(f"- **[{r['local_score']:.2f}]** [{r['title']}]({r['link']}) — *{r['journal']}*{extra}")
+    report.append(f"\n## {args.uncertain} most uncertain (label these next to improve the model fastest)\n")
+    for i in np.argsort(-uncertainty)[: args.uncertain]:
+        e = window[cand_keys[i]]
+        report.append(f"- **[unc={uncertainty[i]:.2f}]** [{e['title']}]({e['link']}) — *{e['journal']}*")
+    report_path.write_text("\n".join(report), encoding="utf-8")
+
+    print(f"Forwarded {len(surfaced)} of {len(cand_keys)} papers -> {surfaced_path.name}  (report: {report_path.name})")
     return 0
 
 

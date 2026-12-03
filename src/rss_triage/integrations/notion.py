@@ -1,216 +1,362 @@
-"""Optional Notion plugin — off by default, no hardcoded database/schema.
+"""Notion ranking board (optional): rate papers on your phone, ratings train the local model.
 
-A phone-friendly "rate next" review surface is genuinely useful for the Scope
-(Stage 1) and feedback loop, but the pipeline is fully usable with zero
-external services: local markdown/SQLite is the default and primary path,
-not a fallback this plugin patches over. Enable this only if you want it, by
-setting NOTION_TOKEN and NOTION_DATA_SOURCE_ID in .env (see .env.example).
+Off until NOTION_TOKEN and NOTION_DATA_SOURCE_ID are set in .env. The
+pipeline works without it (rank in the terminal with `rss-triage scope`).
 
-Expected database schema (create this yourself in Notion — this plugin
-never creates the database, only reads/writes rows in one you already made):
+One-time setup (see HOWTO.md for screenshots-free steps):
+1. https://www.notion.so/profile/integrations -> New integration (internal) -> copy the secret.
+2. Put it in .env as NOTION_TOKEN=...   (never commit .env)
+3. In Notion, open the page that should hold the board -> ... menu -> Connections -> add your integration.
+4. rss-triage notion-setup --parent <that page's URL>
+   -> creates the "Paper Ranking" database and writes NOTION_DATA_SOURCE_ID to .env.
 
-    Name (title), Journal (rich text), Authors (rich text), Abstract
-    (rich text), Link (url), Score (number), Uncertainty (number),
-    Revised Rank (number — you fill this in by hand, 0-2 scale matching
-    Stage 4's score), Read (checkbox — optional, yours to add if useful).
+Board columns (created by notion-setup):
+    Name, Score (Sonnet 0-2), Why, Fields (your interest fields), My Rating
+    (you: Must read / Interesting / Not relevant), Read (checkbox), Journal,
+    Published, Authors, Abstract, Link, Local Score, In Brief (date it was read out).
 
-Usage (via the CLI):
-    rss-triage notion-push --in export.json          # create pages for new candidates, dedup on Link
-    rss-triage notion-push --in export.json --dry-run
-    rss-triage notion-pull-feedback --out corrections.json   # export Revised Rank -> feedback.py input
+The pipeline only ever CREATES rows and fills `In Brief`; it never changes
+My Rating, Read, or anything you add. `sync-ratings` reads My Rating (or a
+legacy numeric "Revised Rank" column) back into data/labels.jsonl.
+
+Commands:
+    rss-triage notion-setup --parent <page URL or id>
+    rss-triage notion-push [--min-score 0.8] [--dry-run]
+    rss-triage sync-ratings
 """
 from __future__ import annotations
 
 import argparse
 import json
+import re
 import socket
 import time
 import urllib.error
 import urllib.request
 
-from .. import config
+from .. import config, interests, store
 
 NOTION_API_BASE = "https://api.notion.com/v1"
-RICH_TEXT_MAX = 2000  # Notion's per-text-object content cap
+NOTION_VERSION = "2025-09-03"
+RICH_TEXT_MAX = 2000
 REQUEST_TIMEOUT_S = 30
-REQUEST_GAP_S = 0.35  # stay comfortably under Notion's rate limit
+REQUEST_GAP_S = 0.35  # Notion allows ~3 requests/second
+
+RATING_OPTIONS = [("Must read", "green", 2.0), ("Interesting", "yellow", 1.0), ("Not relevant", "gray", 0.0)]
+RATING_VALUE = {name: value for name, _, value in RATING_OPTIONS}
 
 
 class NotionError(Exception):
     def __init__(self, status, body):
-        self.status = status
-        self.body = body
-        super().__init__(f"Notion API error {status}: {body}")
+        self.status, self.body = status, body
+        super().__init__(f"Notion API error {status}: {body[:400]}")
 
 
 class NotionConnectionError(Exception):
-    """Notion was unreachable (no network, DNS failure, timeout) — distinct
-    from NotionError (a real HTTP response came back)."""
+    """Notion unreachable (network, DNS, timeout), as opposed to an HTTP error."""
 
 
 class NotionClient:
-    def __init__(self, token: str, api_version: str = "2025-09-03"):
+    def __init__(self, token: str):
         if not token:
-            raise RuntimeError(
-                "NOTION_TOKEN not set. Copy .env.example to .env, fill in an "
-                "internal integration token and NOTION_DATA_SOURCE_ID, or "
-                "skip the Notion plugin entirely — it's optional."
-            )
+            raise SystemExit("NOTION_TOKEN not set in .env. See `rss-triage notion-setup -h` or HOWTO.md.")
         self.token = token
-        self.api_version = api_version
 
     def _request(self, path: str, method: str = "GET", body: dict | None = None) -> dict:
-        url = f"{NOTION_API_BASE}{path}"
         data = json.dumps(body).encode("utf-8") if body is not None else None
-        req = urllib.request.Request(url, data=data, method=method)
+        req = urllib.request.Request(f"{NOTION_API_BASE}{path}", data=data, method=method)
         req.add_header("Authorization", f"Bearer {self.token}")
-        req.add_header("Notion-Version", self.api_version)
+        req.add_header("Notion-Version", NOTION_VERSION)
         req.add_header("Content-Type", "application/json")
-        try:
-            with urllib.request.urlopen(req, timeout=REQUEST_TIMEOUT_S) as resp:
-                return json.loads(resp.read().decode("utf-8"))
-        except urllib.error.HTTPError as e:
-            raise NotionError(e.code, e.read().decode("utf-8", errors="replace"))
-        except urllib.error.URLError as e:
-            raise NotionConnectionError(str(e.reason))
-        except socket.timeout:
-            raise NotionConnectionError(f"request timed out after {REQUEST_TIMEOUT_S}s")
+        for attempt in range(4):
+            try:
+                with urllib.request.urlopen(req, timeout=REQUEST_TIMEOUT_S) as resp:
+                    return json.loads(resp.read().decode("utf-8"))
+            except urllib.error.HTTPError as e:
+                if e.code == 429 and attempt < 3:
+                    time.sleep(float(e.headers.get("Retry-After", 2)))
+                    continue
+                raise NotionError(e.code, e.read().decode("utf-8", errors="replace"))
+            except urllib.error.URLError as e:
+                raise NotionConnectionError(str(e.reason))
+            except socket.timeout:
+                raise NotionConnectionError(f"timed out after {REQUEST_TIMEOUT_S}s")
+        raise NotionError(429, "rate limited")
 
-    def query_data_source(self, data_source_id: str, filter_=None, sorts=None, page_size: int = 100) -> list[dict]:
-        results = []
-        cursor = None
+    def query(self, data_source_id: str, filter_=None) -> list[dict]:
+        results, cursor = [], None
         while True:
-            body = {"page_size": page_size}
+            body = {"page_size": 100}
             if filter_:
                 body["filter"] = filter_
-            if sorts:
-                body["sorts"] = sorts
             if cursor:
                 body["start_cursor"] = cursor
             page = self._request(f"/data_sources/{data_source_id}/query", "POST", body)
             results.extend(page["results"])
-            if page.get("has_more"):
-                cursor = page["next_cursor"]
-            else:
-                break
-        return results
+            if not page.get("has_more"):
+                return results
+            cursor = page["next_cursor"]
 
     def create_page(self, data_source_id: str, properties: dict) -> dict:
-        return self._request("/pages", "POST", {"parent": {"data_source_id": data_source_id}, "properties": properties})
+        return self._request("/pages", "POST", {"parent": {"type": "data_source_id", "data_source_id": data_source_id},
+                                              "properties": properties})
+
+    def update_page(self, page_id: str, properties: dict) -> dict:
+        return self._request(f"/pages/{page_id}", "PATCH", {"properties": properties})
+
+    def create_database(self, parent_page_id: str, title: str, properties: dict) -> dict:
+        return self._request("/databases", "POST", {
+            "parent": {"type": "page_id", "page_id": parent_page_id},
+            "title": [{"type": "text", "text": {"content": title}}],
+            "initial_data_source": {"properties": properties},
+        })
 
 
-def get_client() -> NotionClient:
-    return NotionClient(config.NOTION_TOKEN)
+def configured() -> str | None:
+    """None when ready, else what is missing."""
+    if not config.env("NOTION_TOKEN"):
+        return "NOTION_TOKEN missing in .env"
+    if not config.env("NOTION_DATA_SOURCE_ID"):
+        return "NOTION_DATA_SOURCE_ID missing (run rss-triage notion-setup --parent <page>)"
+    return None
 
 
-def require_data_source_id() -> str:
-    if not config.NOTION_DATA_SOURCE_ID:
-        raise SystemExit("NOTION_DATA_SOURCE_ID not set in .env — see integrations/notion.py's docstring.")
-    return config.NOTION_DATA_SOURCE_ID
+def client() -> NotionClient:
+    return NotionClient(config.env("NOTION_TOKEN"))
 
 
-def _rich_text(value) -> dict:
+def _text(value) -> dict:
     return {"rich_text": [{"text": {"content": (value or "")[:RICH_TEXT_MAX]}}]}
 
 
-def load_existing_links(client: NotionClient, data_source_id: str) -> set[str]:
-    links = set()
-    for page in client.query_data_source(data_source_id):
-        url = page.get("properties", {}).get("Link", {}).get("url")
-        if url:
-            links.add(url)
-    return links
+def _plain(prop: dict) -> str:
+    t = prop.get("type")
+    return "".join(x.get("plain_text", "") for x in prop.get(t, []) if isinstance(x, dict)) if t in ("title", "rich_text") else ""
 
 
-def build_page_properties(record: dict) -> dict:
-    props = record.get("properties", record)  # accept either export.py's {"properties": {...}} shape or a flat dict
+PAGE_ID_RE = re.compile(r"([0-9a-fA-F]{8}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{12})$")
+
+
+def page_id_from(url_or_id: str) -> str:
+    """Page id from a Notion URL (…/Title-<32 hex>?pvs=4) or a bare id, dashed or not."""
+    path = url_or_id.strip().split("?")[0].split("#")[0].rstrip("/")
+    m = PAGE_ID_RE.search(path)
+    if not m:
+        raise SystemExit(f"Could not find a Notion page id in {url_or_id!r}")
+    raw = m.group(1).replace("-", "").lower()
+    return f"{raw[:8]}-{raw[8:12]}-{raw[12:16]}-{raw[16:20]}-{raw[20:]}"
+
+
+# ------------------------------------------------------------------ setup
+
+def schema() -> dict:
+    field_opts = [{"name": n[:100]} for n in interests.field_names()]
     return {
-        "Name": {"title": [{"text": {"content": (props.get("Name") or "")[:RICH_TEXT_MAX]}}]},
-        "Journal": _rich_text(props.get("Journal")),
-        "Authors": _rich_text(props.get("Authors")),
-        "Abstract": _rich_text(props.get("Abstract")),
-        "Link": {"url": props.get("Link") or None},
-        "Score": {"number": props.get("Score")},
-        "Uncertainty": {"number": props.get("Uncertainty")},
+        "Name": {"title": {}},
+        "Score": {"number": {"format": "number"}},
+        "My Rating": {"select": {"options": [{"name": n, "color": c} for n, c, _ in RATING_OPTIONS]}},
+        "Read": {"checkbox": {}},
+        "Fields": {"multi_select": {"options": field_opts}},
+        "Why": {"rich_text": {}},
+        "Journal": {"select": {}},
+        "Published": {"date": {}},
+        "Authors": {"rich_text": {}},
+        "Abstract": {"rich_text": {}},
+        "Link": {"url": {}},
+        "Local Score": {"number": {"format": "number"}},
+        "In Brief": {"date": {}},
     }
 
 
-def push(records: list[dict], dry_run: bool = False) -> tuple[int, int, int]:
-    client = get_client()
-    data_source_id = require_data_source_id()
-    print("Fetching existing Links from Notion for dedup...")
-    existing_links = load_existing_links(client, data_source_id)
-    print(f"{len(existing_links)} existing rows in the Notion database.")
+def add_setup_arguments(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--parent", required=True, help="URL or id of a Notion page shared with your integration")
+    parser.add_argument("--title", default="Paper Ranking")
 
-    pushed, skipped, failed = 0, 0, 0
-    for record in records:
-        props = record.get("properties", record)
-        link = props.get("Link")
-        name = props.get("Name", "(untitled)")
-        if link and link in existing_links:
+
+def run_setup(args: argparse.Namespace) -> int:
+    c = client()
+    parent = page_id_from(args.parent)
+    try:
+        db = c.create_database(parent, args.title, schema())
+    except NotionError as e:
+        if e.status in (403, 404):
+            print("Notion can't see that page. Open it in Notion -> ... -> Connections -> add your integration, then retry.")
+        else:
+            print(e)
+        return 1
+    ds = (db.get("data_sources") or [{}])[0].get("id")
+    if not ds:
+        print(f"Created the database but got no data source id back: {json.dumps(db)[:300]}")
+        return 1
+    config.set_env_var("NOTION_DATA_SOURCE_ID", ds)
+    print(f"Created '{args.title}': {db.get('url', '')}\nSaved NOTION_DATA_SOURCE_ID to .env.\n"
+          "Suggested views (add in Notion, they can't be created by the API):\n"
+          "  - 'To rate' : filter My Rating is empty, sort Score descending (gallery view works well on a phone)\n"
+          "  - 'Ranked'  : sort My Rating, then Score\n"
+          "  - one view per field: filter Fields contains <field>")
+    return 0
+
+
+# ------------------------------------------------------------------ push
+
+def page_properties(p: dict) -> dict:
+    props = {
+        "Name": {"title": [{"text": {"content": (p.get("title") or "(untitled)")[:RICH_TEXT_MAX]}}]},
+        "Score": {"number": round(float(p["score"]), 2) if p.get("score") is not None else None},
+        "Why": _text(p.get("score_why")),
+        "Fields": {"multi_select": [{"name": f[:100]} for f in p.get("fields") or []]},
+        "Journal": {"select": {"name": re.sub(r",", " ", p.get("journal") or "Unknown")[:100]}},
+        "Authors": _text(p.get("authors")),
+        "Abstract": _text(p.get("abstract")),
+        "Link": {"url": p.get("link") or None},
+    }
+    if p.get("local_score") is not None:
+        props["Local Score"] = {"number": round(float(p["local_score"]), 3)}
+    date = _iso_date(p.get("published"))
+    if date:
+        props["Published"] = {"date": {"start": date}}
+    return props
+
+
+def _iso_date(raw: str | None) -> str | None:
+    if not raw:
+        return None
+    from email.utils import parsedate_to_datetime
+    m = re.match(r"\d{4}-\d{2}-\d{2}", raw)
+    if m:
+        return m.group(0)
+    try:
+        return parsedate_to_datetime(raw).date().isoformat()
+    except (TypeError, ValueError):
+        return None
+
+
+def push(min_score: float, dry_run: bool = False) -> tuple[int, int, int]:
+    ds = config.env("NOTION_DATA_SOURCE_ID")
+    c = client()
+    conn = store.connect()
+    known = store.notion_keys(conn)
+    rows = [r for r in store.paper_rows(conn, "c.score >= ?", (min_score,)) if (r["journal"], r["entry_id"]) not in known]
+    if rows:   # links already on the board (e.g. added by hand, or a reset local db)
+        existing = {(pg["properties"].get("Link") or {}).get("url"): pg["id"] for pg in c.query(ds)}
+    pushed = skipped = failed = 0
+    for r in sorted(rows, key=lambda r: -r["score"]):
+        if r["link"] in existing:
+            store.mark_notion(conn, r["journal"], r["entry_id"], existing[r["link"]])
             skipped += 1
             continue
         if dry_run:
-            print(f"[dry-run] would create: {name}")
+            print(f"[dry-run] {r['score']:.2f} {r['title'][:80]}")
             pushed += 1
             continue
         try:
-            client.create_page(data_source_id, build_page_properties(record))
+            page = c.create_page(ds, page_properties(r))
+            store.mark_notion(conn, r["journal"], r["entry_id"], page["id"])
             pushed += 1
-            print(f"created: {name}")
+            print(f"added {r['score']:.2f}  {r['title'][:80]}")
         except (NotionError, NotionConnectionError) as e:
             failed += 1
-            print(f"FAILED: {name} -- {e}")
+            print(f"FAILED {r['title'][:60]}: {e}")
         time.sleep(REQUEST_GAP_S)
+    conn.close()
     return pushed, skipped, failed
 
 
-def pull_feedback() -> list[dict]:
-    """Every row with a Revised Rank set, shaped for feedback.py's input format."""
-    client = get_client()
-    data_source_id = require_data_source_id()
-    out = []
-    for page in client.query_data_source(data_source_id):
-        props = page.get("properties", {})
-        revised_rank = props.get("Revised Rank", {}).get("number")
-        if revised_rank is None:
-            continue
-        link_prop = props.get("Link", {})
-        title_prop = props.get("Name", {})
-        abstract_prop = props.get("Abstract", {})
-        out.append({
-            "link": link_prop.get("url"),
-            "revised_rank": revised_rank,
-            "name": "".join(t.get("plain_text", "") for t in title_prop.get("title", [])),
-            "abstract": "".join(t.get("plain_text", "") for t in abstract_prop.get("rich_text", [])),
-        })
-    return out
-
-
 def add_push_arguments(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--in", dest="in_path", default="export.json", help="report filename under data/reports/")
+    parser.add_argument("--min-score", type=float, default=None, help="default: settings notion.push_min_score")
     parser.add_argument("--dry-run", action="store_true")
 
 
 def run_push(args: argparse.Namespace) -> int:
-    in_path = config.REPORTS_DIR / args.in_path
-    if not in_path.exists():
-        print(f"No such report: {in_path} -- run `rss-triage export --notion-format` first.")
-        return 1
-    records = json.loads(in_path.read_text(encoding="utf-8"))
-    pushed, skipped, failed = push(records, dry_run=args.dry_run)
-    print(f"\nDone. Pushed {pushed}, skipped {skipped} duplicates, {failed} failed.")
-    return 0
+    why = configured()
+    if why:
+        print(f"Notion not configured: {why}. Skipping.")
+        return 0
+    min_score = args.min_score if args.min_score is not None else config.settings()["notion"]["push_min_score"]
+    pushed, skipped, failed = push(min_score, args.dry_run)
+    print(f"Notion: {pushed} added, {skipped} already there, {failed} failed.")
+    return 1 if failed and not pushed else 0
 
 
-def add_pull_feedback_arguments(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--out", dest="out_path", default="notion_corrections.json", help="written under data/reports/")
+def refresh_scores(conn, keys: list[tuple[str, str]]) -> int:
+    """After a re-score (e.g. a field catch-up), update Score / Why / Fields on rows
+    already on the board. Only pipeline-owned columns are touched. Returns pages updated."""
+    if configured() or not keys:
+        return 0
+    pages = store.notion_keys(conn)
+    c, n = client(), 0
+    for j, e in keys:
+        page_id = pages.get((j, e))
+        rows = store.paper_rows(conn, "e.journal = ? AND e.entry_id = ?", (j, e)) if page_id else []
+        if not rows or rows[0].get("score") is None:
+            continue
+        props = page_properties(rows[0])
+        try:
+            c.update_page(page_id, {k: props[k] for k in ("Score", "Why", "Fields")})
+            n += 1
+        except (NotionError, NotionConnectionError) as err:
+            print(f"Notion update failed for {rows[0]['title'][:60]}: {err}")
+        time.sleep(REQUEST_GAP_S)
+    if n:
+        print(f"Notion: updated {n} existing rows.")
+    return n
 
 
-def run_pull_feedback(args: argparse.Namespace) -> int:
+def mark_in_brief(link_to_page: dict, date: str) -> None:
+    """Sets In Brief on the pages read out in today's brief. Errors are printed, never raised."""
+    if configured():
+        return
+    c = client()
+    for page_id in link_to_page.values():
+        try:
+            c.update_page(page_id, {"In Brief": {"date": {"start": date}}})
+            time.sleep(REQUEST_GAP_S)
+        except (NotionError, NotionConnectionError) as e:
+            print(f"Notion In Brief update failed: {e}")
+
+
+# ------------------------------------------------------------------ ratings -> labels
+
+def pull_ratings() -> list[dict]:
+    """[{link, revised_rank, name, abstract}] for every rated row."""
+    out = []
+    for page in client().query(config.env("NOTION_DATA_SOURCE_ID")):
+        props = page.get("properties", {})
+        rating = ((props.get("My Rating") or {}).get("select") or {}).get("name")
+        value = RATING_VALUE.get(rating)
+        if value is None:   # legacy numeric column from older boards
+            value = (props.get("Revised Rank") or {}).get("number")
+        if value is None:
+            continue
+        out.append({"link": (props.get("Link") or {}).get("url"), "revised_rank": value,
+                    "name": _plain(props.get("Name") or {}), "abstract": _plain(props.get("Abstract") or {})})
+    return out
+
+
+def add_sync_arguments(parser: argparse.ArgumentParser) -> None:
+    pass
+
+
+def run_sync(args: argparse.Namespace) -> int:
+    why = configured()
+    if why:
+        print(f"Notion not configured: {why}. Skipping rating sync.")
+        return 0
+    from .. import feedback
     config.ensure_data_dirs()
-    rows = pull_feedback()
-    out_path = config.REPORTS_DIR / args.out_path
-    out_path.write_text(json.dumps(rows, indent=2, ensure_ascii=False), encoding="utf-8")
-    print(f"Wrote {len(rows)} revised-rank rows to {out_path}. Fold them in with:\n  rss-triage feedback {out_path}")
-    return 0
+    try:
+        rows = pull_ratings()
+    except (NotionError, NotionConnectionError) as e:
+        print(f"Could not read ratings from Notion: {e}")
+        return 1
+    path = config.REPORTS_DIR / "notion_ratings.json"
+    path.write_text(json.dumps(rows, indent=2, ensure_ascii=False), encoding="utf-8")
+    print(f"{len(rows)} rated papers on the board.")
+    if not rows:
+        return 0
+    return feedback.run(argparse.Namespace(corrections_file=str(path), quiet=True))
+
+
+# Back-compat names used by older docs
+run_pull_feedback = run_sync
+add_pull_feedback_arguments = add_sync_arguments

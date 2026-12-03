@@ -24,6 +24,7 @@ import sqlite3
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
@@ -136,19 +137,24 @@ def reconstruct_abstract(inverted_index: dict | None) -> str:
 
 
 _openalex_cache: dict[str, dict] = {}
+_openalex_blocked = False   # set on HTTP 429: stop calling OpenAlex for the rest of this run
 
 
-def fetch_openalex(doi: str) -> dict:
-    """Free, keyless lookup of OpenAlex's ML-derived topics/keywords and (when
-    the publisher shares it) abstract for a DOI. Best-effort: many entries —
-    especially Nature/PNAS/Science "In This Issue" style items — return no
-    abstract even here; that's a real data-availability limit, not an error."""
+def fetch_openalex(doi: str) -> dict | None:
+    """OpenAlex topics/keywords and (when the publisher shares it) abstract for a DOI.
+    DOI lookups are free. Returns None when the lookup FAILED (rate limit, server
+    error, network) so the caller can retry on a later run instead of recording a
+    miss; returns a dict (possibly empty fields) when OpenAlex answered."""
+    global _openalex_blocked
     if doi in _openalex_cache:
         return _openalex_cache[doi]
+    if _openalex_blocked:
+        return None
     result = {"topics": "", "keywords": "", "abstract": ""}
     url = f"https://api.openalex.org/works/https://doi.org/{doi}"
-    if config.OPENALEX_CONTACT_EMAIL:
-        url += f"?mailto={config.OPENALEX_CONTACT_EMAIL}"
+    params = config.openalex_params()
+    if params:
+        url += "?" + urllib.parse.urlencode(params)
     try:
         req = urllib.request.Request(url, headers={"User-Agent": config.USER_AGENT})
         with urllib.request.urlopen(req, timeout=15) as resp:
@@ -158,11 +164,23 @@ def fetch_openalex(doi: str) -> dict:
         result["topics"] = ", ".join(t for t in topics if t)
         result["keywords"] = ", ".join(k for k in keywords if k)
         result["abstract"] = reconstruct_abstract(data.get("abstract_inverted_index"))
-    except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError):
-        pass
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            pass                      # OpenAlex doesn't know this DOI: a real miss
+        else:
+            if e.code == 429:
+                _openalex_blocked = True
+                print("  OpenAlex rate limit reached; skipping enrichment for the rest of this run "
+                      "(set OPENALEX_API_KEY in .env for a budget of your own).")
+            return None
+    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError):
+        return None
     _openalex_cache[doi] = result
     time.sleep(OPENALEX_DELAY_SECONDS)
     return result
+
+
+ARXIV_PREFIX = re.compile(r"^\s*arXiv:\S+\s+Announce Type:\s*\S+\s*Abstract:\s*", re.I)
 
 
 def fetch_one(journal: str, meta: dict, conn: sqlite3.Connection, enrich: bool) -> tuple[str, int, str]:
@@ -187,9 +205,11 @@ def fetch_one(journal: str, meta: dict, conn: sqlite3.Connection, enrich: bool) 
 
     new_count = 0
     for entry in parsed.get("entries", []):
+        if str(entry.get("arxiv_announce_type", "")).startswith("replace"):
+            continue   # arXiv revision of an old paper, not a new one
         eid = entry_identity(entry)
         authors = ", ".join(a.get("name", "") for a in entry.get("authors", [])) if entry.get("authors") else entry.get("author", "")
-        rss_summary = entry.get("summary", "")
+        rss_summary = ARXIV_PREFIX.sub("", entry.get("summary", ""))
         doi = extract_doi(entry)
 
         # Every run re-fetches each journal's whole current window (e.g.
@@ -207,10 +227,13 @@ def fetch_one(journal: str, meta: dict, conn: sqlite3.Connection, enrich: bool) 
         # blurbs (volume/issue/page), not a real abstract — worth replacing.
         if enrich and doi and not already_attempted:
             enrichment = fetch_openalex(doi)
-            topics = enrichment["topics"]
-            keywords = enrichment["keywords"]
-            if len(rss_summary) < 200 and enrichment["abstract"]:
-                abstract = enrichment["abstract"]
+            if enrichment is None:
+                doi = ""   # lookup failed: leave unmarked so a later run retries it
+            else:
+                topics = enrichment["topics"]
+                keywords = enrichment["keywords"]
+                if len(rss_summary) < 200 and enrichment["abstract"]:
+                    abstract = enrichment["abstract"]
 
         cur = conn.execute(
             """
@@ -334,7 +357,8 @@ def run(args: argparse.Namespace) -> int:
     skipped_count = 0
 
     for journal, meta in feeds.items():
-        if not args.include_unverified and not meta.get("verified", False):
+        # verified: false = publisher known to block bots; null/missing = not checked yet (fetched)
+        if not args.include_unverified and meta.get("verified", True) is False:
             skipped_count += 1
             continue
         status, new_count, detail = fetch_one(journal, meta, conn, enrich)

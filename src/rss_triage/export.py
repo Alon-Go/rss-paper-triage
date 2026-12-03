@@ -10,7 +10,7 @@ this repo, or feeding the optional Notion plugin).
 
 Usage:
     rss-triage export --in surfaced.json --sort-by local_score --n 100
-    rss-triage export --in prioritized.json --sort-by sonnet_score --n 30 --notion-format --out for_notion.json
+    rss-triage export --in prioritized.json --sort-by score --n 30 --notion-format --out for_notion.json
 """
 from __future__ import annotations
 
@@ -33,7 +33,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
 
 
 def _to_notion_properties(record: dict) -> dict:
-    score = record.get("sonnet_score", record.get("haiku_score", record.get("local_score")))
+    score = record.get("score", record.get("sonnet_score", record.get("local_score")))
     props = {
         "Name": record.get("title", ""),
         "Journal": record.get("journal", ""),

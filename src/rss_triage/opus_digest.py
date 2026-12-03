@@ -55,7 +55,7 @@ def build_prompt(preferences_text: str, papers: list[dict], max_chars_per_paper:
             f"Journal: {p.get('journal', '')}\n"
             f"Authors: {p.get('authors', '')}\n"
             f"Link: {p.get('link', '')}\n"
-            f"Stage 4 prioritizer score: {p.get('sonnet_score', 'n/a')} -- {p.get('sonnet_why', '')}\n"
+            f"Stage 4 prioritizer score: {p.get('score', 'n/a')} -- {p.get('score_why', '')}\n"
             f"Text (source: {p.get('_source_label', 'unknown')}):\n{text}\n"
         )
     return (
@@ -93,11 +93,10 @@ def run(args: argparse.Namespace) -> int:
     if not in_path.exists():
         print(f"No {in_path} -- run `rss-triage prioritize-sonnet` first.")
         return 1
-    preferences_path = config.require_preferences()
-    preferences_text = preferences_path.read_text(encoding="utf-8")
+    preferences_text = config.reader_profile_text()
 
     scored = json.loads(in_path.read_text(encoding="utf-8"))
-    top = sorted(scored, key=lambda r: -r.get("sonnet_score", 0))[: args.n]
+    top = sorted(scored, key=lambda r: -(r.get("score") or 0))[: args.n]
     if not top:
         print("Nothing to digest -- prioritized.json is empty.")
         return 0

@@ -1,3 +1,40 @@
+# ---------------------------------------------------------------- secrets
+# Never commit any of these. `rss-triage doctor` warns if one is tracked.
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+client_secret*.json
+credentials*.json
+token*.json
+*oauth*.json
+*.secret
+secrets/
+
+# ---------------------------------------------------------------- personal config
+# Created by `rss-triage init`; yours, not shared. The *.example.* files are the templates.
+config/feeds.json
+config/interests.md
+config/preferences.md
+config/settings.json
+# CVs / publication lists dropped in the repo for `rss-triage interests`
+*.pdf
+*.docx
+*.bib
+cv*.*
+CV*.*
+publications*.*
+
+# ---------------------------------------------------------------- runtime data
+data/*
+!data/.gitkeep
+models/
+logs/
+profiles/
+
+# ---------------------------------------------------------------- python / OS
 __pycache__/
 *.pyc
 .venv/
@@ -5,24 +42,13 @@ venv/
 *.egg-info/
 build/
 dist/
-
-# runtime workspace — regenerated per clone, not shared source
-data/*.db
-data/*.jsonl
-data/*.json
-data/digests/*.md
-data/reports/
-!data/digests/.gitkeep
-
-# user-specific config (created by `rss-triage init`)
-config/feeds.json
-config/preferences.md
-
-# secrets
-.env
-
+.pytest_cache/
 .DS_Store
 Thumbs.db
 
+# Claude Code local files (personal settings, not shared)
+.claude/settings.local.json
+CLAUDE.local.md
+
 # stray hook-log artifact (unexpanded %USERPROFILE% writes into CWD)
-%USERPROFILE%.claudelogedits.log
+%USERPROFILE%*
