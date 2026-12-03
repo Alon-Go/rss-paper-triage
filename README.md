@@ -33,6 +33,21 @@ morning audio brief ─── top papers as a ~10-minute episode (local TTS),
 - **Everything optional beyond the core.** No Notion? Rate in the terminal.
   No audio? You still get ranked lists. No YouTube? The MP3 is on disk.
 
+**Fresh computer, only Claude Code installed?** Open Claude Code in your
+home folder (or any folder you keep projects in) and paste:
+
+> Download the repository https://github.com/Alon-Go/rss-paper-triage into a
+> folder called rss-paper-triage here (install git first if it's missing,
+> and help me sign in to GitHub if it asks). Then tell me how to open
+> Claude Code in that folder.
+
+Then open Claude Code **in the new `rss-paper-triage` folder** and type
+`/onboard`. It goes phase by phase: tools (Python, ffmpeg), you and your
+research area, interest fields (from your CV, publications or ORCID), a
+first test run, the Notion board, the audio brief and where to listen
+(YouTube or Spotify), and the daily schedule. You answer a few questions per
+phase and do the clicks it can't (Notion token, Google/Spotify sign-in).
+
 **Setup:** see [HOWTO.md](HOWTO.md). With Claude Code, open this folder and
 type `/onboard` (or just ask "install this for me").
 

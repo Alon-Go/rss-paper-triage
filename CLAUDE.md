@@ -8,13 +8,23 @@ HOWTO.md the manual setup.
 
 ## When the user asks to install / set up / "get this running"
 
-Follow this playbook (also available as `/onboard`). Do the steps you can do
+Follow this playbook (also available as `/onboard`, which runs it phase by phase). Do the steps you can do
 yourself; for each step only the user can do, say exactly what to click and
 wait. Run `rss-triage doctor` between steps: its "Next steps" list is the
 source of truth for what is missing.
 
 **You can do these yourself:**
-1. Check Python ≥ 3.10 (`python --version`) and ffmpeg (`ffmpeg -version`).
+1. Check Python ≥ 3.10 (`python --version`; on Windows also `py --version`),
+   git, and ffmpeg (`ffmpeg -version`). The user may have nothing but Claude
+   Code installed. For anything missing, say what it is for and offer the
+   install command; run it after they agree: Windows `winget install
+   Python.Python.3.12` / `winget install Git.Git` / `winget install Gyan.FFmpeg`;
+   macOS `brew install python git ffmpeg` (Homebrew first if missing:
+   https://brew.sh, the user runs its installer); Linux `sudo apt install
+   python3 python3-venv git ffmpeg`. A fresh install is often not on PATH
+   until a new terminal: use the full path (Windows:
+   `%LOCALAPPDATA%\Programs\Python\Python312\python.exe`) or ask them to
+   restart Claude Code in this folder and type `/onboard` again.
 2. Create the venv and install: `python -m venv .venv`, then
    `.venv/Scripts/python -m pip install -e ".[audio,dev]"` (Windows) or
    `.venv/bin/python -m pip install -e ".[audio,dev]"`. Use that venv's
