@@ -1,21 +1,21 @@
 #!/usr/bin/env python3
-"""Stage 0 — Intake: one-time interactive setup.
+"""Stage 0 — Onboarding: pick feeds, define your interest fields, set preferences.
 
-Two things a fresh clone needs before any other stage can run, and neither of
-which can be guessed on the user's behalf: which feeds to watch, and what
-"interesting" means to this particular reader. Both are written as plain
-config files (config/feeds.json, config/preferences.md) that stay editable by
-hand afterward — intake is a starting point, not a locked-in answer.
+Three things a fresh clone needs, none of which can be guessed for you:
 
-The preferences interview is deliberately structured, not a single free-text
-box: "describe your interests" tends to produce either nothing usable or
-generic boilerplate. Asking for concrete score-2/score-0 examples up front is
-what makes Stage 4's scoring prompt (which reads this file verbatim) able to
-draw a real boundary instead of guessing at one.
+1. Feeds (config/feeds.json): which journals / arXiv categories to watch.
+2. Interest fields (config/interests.md): your research areas. Typed by hand,
+   or extracted by Claude from your CV, a publication list, or your ORCID.
+3. Scoring preferences (config/preferences.md, optional): what makes a paper
+   a must-read vs. a near-miss for you. Sharpens Sonnet's scores.
+
+Everything is a plain file you can edit later. Re-running never silently
+overwrites: each step asks first.
 
 Usage:
-    rss-triage init
+    rss-triage init                          # all steps, interactive
     rss-triage init --feeds-only
+    rss-triage init --interests-only
     rss-triage init --preferences-only
 """
 from __future__ import annotations
@@ -23,12 +23,13 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from pathlib import Path
 
-from . import config
+from . import config, interests
 
-if hasattr(sys.stdout, "reconfigure"):
-    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-    sys.stdin.reconfigure(encoding="utf-8", errors="replace")
+for _stream in (sys.stdout, sys.stdin):
+    if hasattr(_stream, "reconfigure"):
+        _stream.reconfigure(encoding="utf-8", errors="replace")
 
 
 def _ask(prompt: str, default: str | None = None) -> str:
@@ -56,6 +57,8 @@ def _ask_bullets(prompt: str) -> list[str]:
     return bullets
 
 
+# ------------------------------------------------------------------ 1. feeds
+
 def run_feed_intake(feeds_path=None) -> None:
     feeds_path = feeds_path or config.FEEDS_PATH
     if feeds_path.exists():
@@ -66,15 +69,14 @@ def run_feed_intake(feeds_path=None) -> None:
     example = json.loads(config.FEEDS_EXAMPLE_PATH.read_text(encoding="utf-8"))
     names = list(example.keys())
 
-    print(f"\n{len(names)} example feeds are bundled (psych/HCI/decision-science journals).")
+    print(f"\n--- Step 1: feeds ---\n{len(names)} example feeds are bundled "
+          "(psychology, HCI, cognitive science, decision science, arXiv).")
     for i, name in enumerate(names, 1):
-        verified = "" if example[name].get("verified") else "  (unverified — publisher blocks bots)"
+        verified = "" if example[name].get("verified") else "  (unverified: publisher blocks bots)"
         print(f"  {i:>2}. {name}{verified}")
 
-    print(
-        "\nPick which to include: comma-separated numbers, 'all', or 'none' "
-        "(you can always edit config/feeds.json by hand, or add custom feeds now)."
-    )
+    print("\nPick which to include: comma-separated numbers or ranges (e.g. 1-5,9), "
+          "'all', or 'none'. You can add your own feeds next, or edit config/feeds.json later.")
     choice = _ask("Selection", default="all")
 
     selected: dict = {}
@@ -86,16 +88,17 @@ def run_feed_intake(feeds_path=None) -> None:
             if not part:
                 continue
             try:
-                idx = int(part)
-                if 1 <= idx <= len(names):
-                    name = names[idx - 1]
-                    selected[name] = example[name]
-                else:
-                    print(f"  skipping out-of-range: {part}")
+                lo, _, hi = part.partition("-")
+                for idx in range(int(lo), int(hi or lo) + 1):
+                    if 1 <= idx <= len(names):
+                        selected[names[idx - 1]] = example[names[idx - 1]]
+                    else:
+                        print(f"  skipping out-of-range: {idx}")
             except ValueError:
                 print(f"  skipping unrecognized selection: {part}")
 
-    print("\nAdd a custom RSS/Atom feed now? (leave name blank to stop)")
+    print("\nAdd a custom RSS/Atom feed now? (leave name blank to stop)\n"
+          "arXiv categories work too: https://rss.arxiv.org/rss/<category>, e.g. q-bio.NC")
     while True:
         name = _ask("Journal/site name (blank to finish)")
         if not name:
@@ -104,105 +107,136 @@ def run_feed_intake(feeds_path=None) -> None:
         if not url:
             print("  no URL given, skipping.")
             continue
-        selected[name] = {
-            "issn": "", "publisher": "", "rss_url": url,
-            "verified": False, "note": "added via init, not yet verified", "homepage": "",
-        }
-        print(
-            f"  Added (unverified). Run `rss-triage discover-feeds \"{name}\"` "
-            "to confirm it parses, or `rss-triage fetch --journal " + json.dumps(name) + "` to try it directly."
-        )
+        selected[name] = {"issn": "", "publisher": "", "rss_url": url, "verified": None,
+                          "note": "added via init, not yet verified", "homepage": ""}
+        print(f"  Added. Check it with: rss-triage fetch --journal {json.dumps(name)}")
 
     feeds_path.parent.mkdir(parents=True, exist_ok=True)
     feeds_path.write_text(json.dumps(selected, indent=2, ensure_ascii=False), encoding="utf-8")
     print(f"\nWrote {len(selected)} feeds to {feeds_path}")
 
 
+# ------------------------------------------------------------------ 2. interests
+
+def run_interests_intake() -> None:
+    if config.INTERESTS_PATH.exists():
+        print("\nCurrent interest fields:", ", ".join(interests.field_names()) or "(none)")
+        if not _ask_yes_no("Replace or extend them?", default_yes=False):
+            return
+    print(
+        "\n--- Step 2: research interest fields ---\n"
+        "These are the areas new papers are matched against. How do you want to create them?\n"
+        "  1. Type them myself\n"
+        "  2. Extract from my CV (PDF/DOCX/TXT)\n"
+        "  3. Extract from my publication list (.bib/.txt/.md/.pdf/.docx)\n"
+        "  4. Extract from my ORCID iD (free, via OpenAlex)\n"
+        "Options 2-4 use Claude (Sonnet) through your logged-in `claude` CLI; you review the result."
+    )
+    choice = _ask("Choice", default="1")
+    hint = ""
+    if choice in ("2", "3", "4"):
+        hint = _ask("Anything to emphasize or skip? (optional, e.g. 'only my AI work')", default="")
+    try:
+        if choice == "2":
+            path = Path(_ask("Path to your CV").strip('"'))
+            fields = interests.extract_fields(interests.read_document(path), "CV", hint=hint)
+        elif choice == "3":
+            path = Path(_ask("Path to your publication list").strip('"'))
+            fields = interests.extract_fields(interests.read_document(path), "publication list", hint=hint)
+        elif choice == "4":
+            text = interests.orcid_works_text(_ask("ORCID iD (0000-0000-0000-0000)"))
+            fields = interests.extract_fields(text, "publication list", hint=hint)
+        else:
+            fields = interests.manual_fields()
+    except (OSError, SystemExit) as e:
+        print(f"\nCould not extract fields: {e}\nFalling back to typing them.")
+        fields = interests.manual_fields()
+    append = config.INTERESTS_PATH.exists() and _ask_yes_no("Add to the existing fields (instead of replacing)?", True)
+    if fields:
+        interests.write_fields(fields, append=append)
+        print("Tip: open config/interests.md and sharpen the Include/Exclude lines; "
+              "Exclude near-misses is what stops vocabulary-only matches.")
+
+
+# ------------------------------------------------------------------ 3. preferences
+
 def run_preferences_intake(preferences_path=None) -> None:
     preferences_path = preferences_path or config.PREFERENCES_PATH
+    print("\n--- Step 3 (optional): scoring preferences ---\n"
+          "Your fields say WHAT you read. Preferences say what makes a paper a must-read "
+          "(e.g. 'field experiments only', 'skip opinion pieces'). Skippable; you can "
+          "write config/preferences.md later.")
     if preferences_path.exists():
         if not _ask_yes_no(f"{preferences_path} already exists. Replace it?", default_yes=False):
             print("Keeping existing preferences.md.")
             return
+    elif not _ask_yes_no("Answer 4 short questions now?", default_yes=True):
+        return
 
-    print(
-        "\n--- Preferences interview ---\n"
-        "This builds config/preferences.md, read verbatim into every scoring "
-        "prompt in Stages 3-5. Be concrete — vague answers produce vague "
-        "scores. You can hand-edit this file any time after."
-    )
+    lenses = _ask_bullets("\n1) The question you ask of every paper (not the topic). "
+                          "E.g. 'does this change how I'd design a digital intervention'.")
+    must_read = _ask_bullets("\n2) Must-read (score 1.5-2.0): specific topics + methods. "
+                             "E.g. 'trust calibration in AI-assisted decisions, experiments only'.")
+    moderate = _ask_bullets("\n3) Worth a look (score ~1.0): adjacent work.")
+    not_relevant = _ask_bullets("\n4) Not for me (score 0), especially near-misses that share vocabulary.")
+    method_prefs = _ask_bullets("\n5) Method or quality preferences (optional). "
+                                "E.g. 'preregistered', 'N > 200', 'skip commentaries'.")
 
-    lenses = _ask_bullets(
-        "\n1) What are the 1-3 core lenses you read papers through? Not the "
-        "topic — the actual question you're asking of each paper. "
-        "E.g. 'does this change how I'd design a digital intervention'."
-    )
-    must_read = _ask_bullets(
-        "\n2) Score 1.5-2.0 (must-read) territory. Be specific enough that a "
-        "paper sharing only a keyword with this wouldn't qualify. "
-        "E.g. 'human trust calibration in AI-assisted clinical decisions, "
-        "field experiments only'."
-    )
-    moderate = _ask_bullets(
-        "\n3) Score ~1.0 (moderately relevant) territory — adjacent work "
-        "worth surfacing but not central to your interest."
-    )
-    not_relevant = _ask_bullets(
-        "\n4) Score 0 (not relevant) territory — especially near-misses: "
-        "things that share vocabulary with #2 but aren't actually about it. "
-        "This is the signal that keeps a scoring model from over-including."
-    )
+    lines = ["# Paper-scoring preferences\n",
+             "Read as plain text into every Haiku/Sonnet prompt, next to config/interests.md. "
+             "Edit freely; no code change needed.\n"]
 
-    lines = ["# Paper-scoring preferences\n"]
-    lines.append(
-        "Edited directly — read as plain text into every Haiku/Sonnet/Opus "
-        "scoring prompt. No code change needed to update these criteria; "
-        "just edit this file and re-run.\n"
-    )
     def _section(heading: str, bullets: list[str]) -> None:
         lines.append(f"\n## {heading}\n")
-        if bullets:
-            lines.extend(f"- {b}" for b in bullets)
-        else:
-            lines.append("- (not specified)")
+        lines.extend(f"- {b}" for b in bullets) if bullets else lines.append("- (not specified)")
 
     _section("Core lenses", lenses)
     _section("Score 1.5-2.0 (must-read) territory", must_read)
     _section("Score ~1.0 (moderately relevant) territory", moderate)
     _section("Score 0 (not relevant) territory", not_relevant)
-    lines.append(
-        "\n## Notes for the scoring model\n\n"
-        "- Use the full 0.00-2.00 range as a continuous scale, not three buckets.\n"
-        "- Weigh actual subject matter over surface vocabulary overlap."
-    )
-
+    if method_prefs:
+        _section("Method and quality preferences", method_prefs)
+    lines.append("\n## Notes for the scoring model\n\n"
+                 "- Use the full 0.00-2.00 range as a continuous scale, not three buckets.\n"
+                 "- Weigh actual subject matter over surface vocabulary overlap.")
     preferences_path.parent.mkdir(parents=True, exist_ok=True)
     preferences_path.write_text("\n".join(lines), encoding="utf-8")
     print(f"\nWrote {preferences_path}")
+
+
+def print_next_steps() -> None:
     print(
-        "Next: `rss-triage fetch` to pull real entries, then `rss-triage scope` "
-        "to bootstrap labels — your first labeling session is also a test of "
-        "whether these preferences actually match your in-the-moment judgment."
+        "\n--- Next ---\n"
+        "  rss-triage doctor          # what is installed, what is missing, what to do next\n"
+        "  rss-triage fetch           # pull papers from your feeds\n"
+        "  rss-triage run             # full daily pipeline (local filter -> Haiku -> Sonnet -> Notion -> audio brief)\n"
+        "Optional: rss-triage scope (label papers in the terminal), rss-triage notion-setup (ranking board),\n"
+        "          rss-triage tts-setup (voice models), rss-triage youtube-auth (private YouTube playlist).\n"
+        "See HOWTO.md for each."
     )
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--feeds-only", action="store_true", help="only run the feed-selection step")
-    parser.add_argument("--preferences-only", action="store_true", help="only run the preferences interview")
+    g = parser.add_mutually_exclusive_group()
+    g.add_argument("--feeds-only", action="store_true", help="only the feed-selection step")
+    g.add_argument("--interests-only", action="store_true", help="only the interest-fields step")
+    g.add_argument("--preferences-only", action="store_true", help="only the preferences interview")
 
 
 def run(args: argparse.Namespace) -> int:
     config.ensure_data_dirs()
-    do_feeds = not args.preferences_only
-    do_prefs = not args.feeds_only
+    only = args.feeds_only or args.interests_only or args.preferences_only
     try:
-        if do_feeds:
+        if args.feeds_only or not only:
             run_feed_intake()
-        if do_prefs:
+        if args.interests_only or not only:
+            run_interests_intake()
+        if args.preferences_only or not only:
             run_preferences_intake()
     except (EOFError, KeyboardInterrupt):
-        print("\nIntake interrupted -- nothing partial was written for the step in progress. Re-run `rss-triage init` to continue.")
+        print("\nOnboarding interrupted. Steps already finished are saved; re-run `rss-triage init` to continue.")
         return 1
+    print_next_steps()
     return 0
 
 

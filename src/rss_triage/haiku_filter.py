@@ -1,142 +1,112 @@
 #!/usr/bin/env python3
-"""Stage 3 — Haiku filter: cheap, coarse LLM pass over Stage 2's surfaced set.
+"""Stage 3 — Haiku screen: cheap relevant / not-relevant call per paper.
 
-Stage 2's local classifier is deliberately loose (recall-optimized, so it
-still contains real noise). This stage's only job is cutting that volume
-further before Stage 4 spends its heavier per-item cost: one isolated
-`claude -p` call per candidate, asking a coarse binary judgment (relevant /
-not, plus a one-line reason) against config/preferences.md. Cheap enough to
-run on every surfaced item without a budget conversation.
+Input: data/reports/surfaced.json (the local model's picks). One isolated
+`claude -p --model haiku` call per paper (title + abstract only: screening
+does not need the full text), judged against your interest fields and
+preferences. Errs toward "relevant" when unsure: a false positive costs one
+Sonnet call, a false negative loses the paper.
 
-Model defaults to Haiku but is swappable (--model) -- keeping that swap easy
-is what let the pipeline this project grew out of validate that a cheaper
-model's judgments correlate well enough with a pricier one's before trusting
-it in the funnel (run the same batch through two models and compare).
-
-Progress is saved after every item and on interruption (usage limit hit,
-Ctrl-C) -- a partial run never loses what it already scored.
+Every verdict is stored in feed_entries.db (table `judgments`, stage
+'screen'), so a paper is never screened twice and an interrupted run resumes
+where it stopped. Output: data/reports/haiku_filtered.json (papers that
+passed and still await Sonnet).
 
 Usage:
     rss-triage filter-haiku
-    rss-triage filter-haiku --model sonnet     # e.g. to compare against Stage 4's default model
     rss-triage filter-haiku --limit 20 --dry-run
+    rss-triage filter-haiku --model sonnet       # compare a stronger screener
 """
 from __future__ import annotations
 
 import argparse
 import json
-import sqlite3
 import sys
 
-from . import config, llm, paper_fetch
+from . import config, llm, store
+from .paper_fetch import real_abstract
 
-MAX_PAPER_TEXT_CHARS = 8000  # coarse filter doesn't need the whole paper
+MAX_TEXT_CHARS = 3000
 SYSTEM_PROMPT = (
-    "You are a fast, coarse relevance filter for academic papers. You will be "
-    "given one reader's preference criteria and one paper's text. Decide only "
-    "whether the paper is worth a closer, more careful look -- not a precise "
-    "score. Respond with exactly the JSON object requested, nothing else."
+    "You are a fast, coarse relevance screen for academic papers. You get one reader's "
+    "research interest fields and one paper. Decide only whether the paper deserves a "
+    "careful look. Respond with exactly the JSON object requested, nothing else."
 )
 
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
-def build_prompt(preferences_text: str, metadata: dict, paper_text: str, source_label: str) -> str:
-    text = paper_text[:MAX_PAPER_TEXT_CHARS]
+
+def build_prompt(profile: str, paper: dict) -> str:
     return (
-        "You are doing a fast first pass to cut a reading list down before a "
-        "more careful review. Output ONLY a single JSON object: "
-        '{"relevant": true|false, "why": "<one sentence>"}. No markdown fence, '
-        "no other commentary. Err toward true when genuinely unsure -- a "
-        "false positive here just costs one more careful review; a false "
-        "negative silently drops a paper the reader would have wanted to see.\n\n"
-        "READER'S PREFERENCES:\n" + preferences_text + "\n\n"
-        f"PAPER METADATA:\nTitle: {metadata.get('title', '')}\n"
-        f"Journal: {metadata.get('journal', '')}\n"
-        f"Authors: {metadata.get('authors', '')}\n"
-        f"Link: {metadata.get('link', '')}\n\n"
-        f"PAPER TEXT (source: {source_label}):\n{text}\n"
+        "Screen this paper for the reader below. Output ONLY a JSON object: "
+        '{"relevant": true|false, "why": "<one short sentence>"}. No markdown fence.\n'
+        "Relevant = it plausibly fits at least one interest field (respect each field's Exclude line). "
+        "When genuinely unsure, answer true.\n\n"
+        f"{profile}\n\n"
+        f"PAPER:\nTitle: {paper.get('title', '')}\nJournal: {paper.get('journal', '')}\n"
+        f"Abstract: {(paper.get('abstract') or '(none available; judge from the title)')[:MAX_TEXT_CHARS]}\n"
     )
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--model", type=str, default="haiku", help="claude -p --model value (default: haiku)")
-    parser.add_argument("--limit", type=int, default=None, help="max candidates to process this run")
-    parser.add_argument("--dry-run", action="store_true", help="print verdicts but don't write the output report")
+    parser.add_argument("--model", default=None, help="claude --model (default: settings pipeline.screen_model = haiku)")
+    parser.add_argument("--limit", type=int, default=None, help="max papers this run")
+    parser.add_argument("--workers", type=int, default=3, help="parallel claude calls (default 3)")
+    parser.add_argument("--dry-run", action="store_true", help="print verdicts, store nothing")
     parser.add_argument("--in", dest="in_path", default="surfaced.json")
     parser.add_argument("--out", dest="out_path", default="haiku_filtered.json")
 
 
 def run(args: argparse.Namespace) -> int:
     config.ensure_data_dirs()
+    model = args.model or config.settings()["pipeline"]["screen_model"]
     in_path = config.REPORTS_DIR / args.in_path
-    out_path = config.REPORTS_DIR / args.out_path
-
     if not in_path.exists():
-        print(f"No {in_path} -- run `rss-triage train` first.")
+        print(f"No {in_path.name}; run `rss-triage train` first.")
         return 1
-    preferences_path = config.require_preferences()
-    preferences_text = preferences_path.read_text(encoding="utf-8")
+    if not llm.claude_available():
+        print("The `claude` CLI is not on PATH. Install Claude Code and run `claude` once to log in.")
+        return 1
+    profile = config.reader_profile_text()
 
-    candidates = json.loads(in_path.read_text(encoding="utf-8"))
+    conn = store.connect()
+    done = store.judged_keys(conn, "screen")
+    abstracts = {(j, e): real_abstract(a, s) for j, e, a, s in conn.execute(
+        "SELECT journal, entry_id, abstract, summary FROM entries")}
+    todo = [c for c in json.loads(in_path.read_text(encoding="utf-8")) if (c["journal"], c["entry_id"]) not in done]
     if args.limit:
-        candidates = candidates[: args.limit]
+        todo = todo[: args.limit]
+    print(f"Screening {len(todo)} papers with {model} ({len(done)} screened before).")
 
-    conn = sqlite3.connect(config.DB_PATH)
-    abstract_by_key = {
-        (j, e): (a or s or "") for j, e, a, s in
-        conn.execute("SELECT journal, entry_id, abstract, summary FROM entries")
-    }
+    def call(cand):
+        paper = {**cand, "abstract": abstracts.get((cand["journal"], cand["entry_id"]), "")}
+        final = llm.run_claude(build_prompt(profile, paper), model, SYSTEM_PROMPT)
+        return final, llm.extract_json_object((final or {}).get("result"))
 
-    results = []
-    usage_limit_hit = None
+    passed = failed = 0
     try:
-        for i, cand in enumerate(candidates, 1):
-            key = (cand["journal"], cand["entry_id"])
-            print(f"[{i}/{len(candidates)}] {cand['title'][:80]}")
-            abstract = abstract_by_key.get(key, "")
-            text, source_label = paper_fetch.get_or_fetch_text(conn, key[0], key[1], cand["link"], abstract)
-            if not text:
-                print("  no text available -- skipping")
-                continue
-
-            prompt = build_prompt(preferences_text, cand, text, source_label)
-            try:
-                final = llm.run_claude(prompt, args.model, SYSTEM_PROMPT)
-            except llm.UsageLimitHit as e:
-                usage_limit_hit = e
-                break
-            if final is None:
-                print("  FAILED to get a verdict")
-                continue
-            verdict = llm.extract_json_object(final.get("result"))
+        for i, (cand, (final, verdict)) in enumerate(llm.run_parallel(todo, call, args.workers), 1):
             if not verdict or "relevant" not in verdict:
-                print("  FAILED to parse verdict")
+                failed += 1
+                print(f"[{i}/{len(todo)}] FAILED  {cand['title'][:80]}")
                 continue
-
             relevant = bool(verdict["relevant"])
             why = (verdict.get("why") or "").strip()
-            print(f"  {'PASS' if relevant else 'cut'} -- {why or '(no reason given)'}")
-            if relevant:
-                results.append({**cand, "haiku_relevant": True, "haiku_why": why})
+            passed += relevant
+            print(f"[{i}/{len(todo)}] {'PASS' if relevant else 'cut '}  {cand['title'][:70]}  -- {why}")
+            if not args.dry_run:
+                store.record(conn, cand["journal"], cand["entry_id"], "screen", model=model, relevant=relevant,
+                             why=why, tokens=llm.total_tokens((final or {}).get("usage")))
+    except llm.UsageLimitHit as e:
+        print(f"\nHit Claude's usage limit: {e.raw_message}. Verdicts so far are saved; re-run later to continue.")
     except KeyboardInterrupt:
-        print("\nInterrupted -- saving progress so far.")
+        print("\nInterrupted. Verdicts so far are saved.")
 
-    if usage_limit_hit:
-        resume_note = (
-            f", resuming {usage_limit_hit.reset_text}" if usage_limit_hit.reset_text
-            else " (resume time not stated -- try again later)"
-        )
-        print(f"\nHit Claude's usage limit: {usage_limit_hit.raw_message}{resume_note}.")
-        print("Stopping here -- everything scored so far is saved. Re-run this stage later; "
-              "there's no resume logic yet (unlike Stage 4), so a re-run reprocesses the "
-              "candidates already in surfaced.json from the start.")
-
+    pending = store.paper_rows(conn, "s.relevant = 1 AND c.score IS NULL")
     conn.close()
-
-    if args.dry_run:
-        print(f"\n[dry-run] would write {len(results)} candidates to {out_path}")
-    else:
-        out_path.write_text(json.dumps(results, indent=2, ensure_ascii=False), encoding="utf-8")
-        print(f"\nWrote {len(results)} of {len(candidates)} candidates to {out_path}")
+    (config.REPORTS_DIR / args.out_path).write_text(json.dumps(pending, indent=2, ensure_ascii=False), encoding="utf-8")
+    print(f"\n{passed} passed, {failed} failed this run. {len(pending)} papers await Sonnet -> {args.out_path}")
     return 0
 
 

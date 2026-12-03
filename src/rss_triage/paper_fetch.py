@@ -13,6 +13,7 @@ rest reuse the cached row.
 """
 from __future__ import annotations
 
+import re
 import sqlite3
 
 import requests
@@ -22,6 +23,22 @@ from . import config
 
 FETCH_TIMEOUT_S = 12
 MIN_TEXT_LEN = 500  # below this, treat as a paywall/cookie-wall landing page, not a real article
+MIN_ABSTRACT_LEN = 200
+
+_TAG_RE = re.compile(r"<[^>]+>")
+# Bibliographic blurbs some publishers put where the abstract should be (ScienceDirect, Nature ToC, ...)
+_STUB_RE = re.compile(r"^\s*(publication date:|source:|volume \d|journal name:|author\(s\):|\w+ \d{4}, volume)", re.I)
+
+
+def real_abstract(*texts: str | None) -> str:
+    """The longest of `texts` that looks like a real abstract (HTML stripped, not a
+    publisher stub, at least MIN_ABSTRACT_LEN chars), or "" if none does."""
+    best = ""
+    for t in texts:
+        clean = re.sub(r"\s+", " ", _TAG_RE.sub(" ", t or "")).strip()
+        if len(clean) >= MIN_ABSTRACT_LEN and not _STUB_RE.match(clean) and len(clean) > len(best):
+            best = clean
+    return best
 
 
 def fetch_full_text(link: str) -> str | None:

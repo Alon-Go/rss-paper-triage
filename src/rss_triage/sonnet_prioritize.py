@@ -1,157 +1,128 @@
 #!/usr/bin/env python3
-"""Stage 4 — Sonnet prioritizer: the real ranking signal.
+"""Stage 4 — Sonnet score: the real ranking signal, 0.00-2.00 plus field tags.
 
-Runs on Stage 3's output. One isolated `claude -p` call per candidate, same
-config/preferences.md, same cached paper text (full-text fetch attempted
-first, abstract fallback, reused from Stage 3 if already cached), scoring
-0.00-2.00 as a continuous scale (not three buckets) with a one-sentence
-rationale.
+Input: every paper that passed the Haiku screen and has no score yet
+(read from feed_entries.db). One isolated `claude -p --model sonnet` call per
+paper, on the best text available (open full text when the publisher allows
+it, otherwise the abstract), judged against your interest fields and
+preferences. Returns a continuous score (0 = not relevant, 1 = worth a look,
+2 = must-read), a one-sentence reason, and which interest fields it fits.
 
-Model defaults to Sonnet but is swappable (--model) and every run's per-item
-token usage is reported, specifically so you can run the same batch through
-two models (e.g. `--model haiku --out prioritized_haiku.json` then `--model
-sonnet --out prioritized_sonnet.json`) and compare scores directly -- this is
-how you'd validate Stage 3's cheaper model is actually trustworthy before
-relying on it, rather than assuming it.
-
-Progress is saved after every item and on interruption (usage limit hit,
-Ctrl-C). A given candidate is only re-scored on a re-run if it's missing from
-the output file that already exists at --out, so re-running after a usage
-limit resumes for free.
+Stored in feed_entries.db (stage 'score'); a re-run only scores what is
+missing. Output: data/reports/prioritized.json (papers scored in the last
+lookback window, best first), read by the Notion push and the audio brief.
 
 Usage:
     rss-triage prioritize-sonnet
     rss-triage prioritize-sonnet --limit 20 --dry-run
-    rss-triage prioritize-sonnet --model haiku --out haiku_scores.json   # for model comparison
+    rss-triage prioritize-sonnet --model opus --dry-run    # compare models without storing
 """
 from __future__ import annotations
 
 import argparse
 import json
 import sqlite3
+import sys
 
-from . import config, llm, paper_fetch
+from . import config, interests, llm, paper_fetch, store
 
 MAX_PAPER_TEXT_CHARS = 15000
 SYSTEM_PROMPT = (
-    "You are a precise academic-literature relevance scorer. You will be given "
-    "one reader's preference criteria and one paper's text. Apply the criteria "
-    "exactly as written and respond with exactly the JSON object requested -- "
-    "nothing else."
+    "You are a precise academic-literature relevance scorer. You get one reader's research "
+    "interest fields and preferences, and one paper. Apply them exactly as written and respond "
+    "with exactly the JSON object requested, nothing else."
 )
 
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
-def build_prompt(preferences_text: str, metadata: dict, paper_text: str, source_label: str) -> str:
-    text = paper_text[:MAX_PAPER_TEXT_CHARS]
+
+def build_prompt(profile: str, field_list: list[str], paper: dict, text: str, source: str) -> str:
     return (
-        "You are helping rank academic papers by how well they match one specific "
-        "reader's research interests, described below. Read the paper text and "
-        "output ONLY a single JSON object: {\"score\": <float>, \"why\": \"<one "
-        "sentence>\"}. No markdown fence, no other commentary.\n\n"
-        "SCORE FORMAT: a float between 0.00 and 2.00, on this scale: 0 = not "
-        "relevant, 1 = moderately relevant, 2 = must-read. Use decimals to express "
-        "degree and confidence -- e.g. 1.35, 0.7, 1.9 are all valid and usually "
-        "MORE appropriate than a round number. Do not round to a whole number "
-        "unless the paper genuinely sits exactly on a category boundary.\n\n"
-        "READER'S PREFERENCES:\n" + preferences_text + "\n\n"
-        f"PAPER METADATA:\nTitle: {metadata.get('title', '')}\n"
-        f"Journal: {metadata.get('journal', '')}\n"
-        f"Authors: {metadata.get('authors', '')}\n"
-        f"Link: {metadata.get('link', '')}\n\n"
-        f"PAPER TEXT (source: {source_label}):\n{text}\n"
+        "Score how well this paper matches the reader below. Output ONLY a JSON object:\n"
+        '{"score": <float 0.00-2.00>, "why": "<one sentence>", "fields": ["<field name>", ...]}\n'
+        "No markdown fence.\n\n"
+        "SCORE: 0 = not relevant, 1 = worth a look, 2 = must-read. Use decimals (1.35, 0.7, 1.9) to "
+        "express degree; do not round to a whole number unless the paper sits exactly on a boundary. "
+        "Respect each field's Exclude line: a paper that only shares vocabulary scores low.\n"
+        f"FIELDS: the names (exact spelling) of the interest fields it fits, from: {json.dumps(field_list)}. "
+        "Empty list if none.\n"
+        "WHY: name the specific finding or design that drives the score.\n\n"
+        f"{profile}\n\n"
+        f"PAPER:\nTitle: {paper.get('title', '')}\nJournal: {paper.get('journal', '')}\n"
+        f"Authors: {paper.get('authors', '')}\nLink: {paper.get('link', '')}\n\n"
+        f"TEXT (source: {source}):\n{text[:MAX_PAPER_TEXT_CHARS]}\n"
     )
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--model", type=str, default="sonnet", help="claude -p --model value (default: sonnet)")
-    parser.add_argument("--limit", type=int, default=None, help="max candidates to process this run")
-    parser.add_argument("--dry-run", action="store_true", help="score but don't write the output report")
-    parser.add_argument("--in", dest="in_path", default="haiku_filtered.json")
+    parser.add_argument("--model", default=None, help="claude --model (default: settings pipeline.score_model = sonnet)")
+    parser.add_argument("--limit", type=int, default=None, help="max papers this run")
+    parser.add_argument("--workers", type=int, default=3, help="parallel claude calls (default 3)")
+    parser.add_argument("--dry-run", action="store_true", help="print scores, store nothing")
     parser.add_argument("--out", dest="out_path", default="prioritized.json")
+
+
+def write_prioritized(conn, out_name="prioritized.json"):
+    days = config.settings()["brief"]["lookback_days"]
+    rows = store.paper_rows(conn, "c.score IS NOT NULL AND c.judged_at >= ?", (store.days_ago_iso(max(days, 7)),))
+    rows.sort(key=lambda r: -(r["score"] or 0))
+    (config.REPORTS_DIR / out_name).write_text(json.dumps(rows, indent=2, ensure_ascii=False), encoding="utf-8")
+    return rows
 
 
 def run(args: argparse.Namespace) -> int:
     config.ensure_data_dirs()
-    in_path = config.REPORTS_DIR / args.in_path
-    out_path = config.REPORTS_DIR / args.out_path
-
-    if not in_path.exists():
-        print(f"No {in_path} -- run `rss-triage filter-haiku` first (or point --in at another report).")
+    model = args.model or config.settings()["pipeline"]["score_model"]
+    if not llm.claude_available():
+        print("The `claude` CLI is not on PATH. Install Claude Code and run `claude` once to log in.")
         return 1
-    preferences_path = config.require_preferences()
-    preferences_text = preferences_path.read_text(encoding="utf-8")
+    profile = config.reader_profile_text()
+    names = interests.field_names()
 
-    candidates = json.loads(in_path.read_text(encoding="utf-8"))
-    already_scored = {}
-    if out_path.exists():
-        for rec in json.loads(out_path.read_text(encoding="utf-8")):
-            already_scored[(rec["journal"], rec["entry_id"])] = rec
-    todo = [c for c in candidates if (c["journal"], c["entry_id"]) not in already_scored]
+    conn = store.connect()
+    todo = store.paper_rows(conn, "s.relevant = 1 AND c.score IS NULL")
     if args.limit:
         todo = todo[: args.limit]
-    print(f"{len(candidates)} candidates, {len(already_scored)} already scored, {len(todo)} to do this run.")
+    print(f"Scoring {len(todo)} screened papers with {model}.")
 
-    conn = sqlite3.connect(config.DB_PATH)
-    abstract_by_key = {
-        (j, e): (a or s or "") for j, e, a, s in
-        conn.execute("SELECT journal, entry_id, abstract, summary FROM entries")
-    }
+    def call(paper):
+        # each thread uses its own connection for the text cache
+        c = sqlite3.connect(config.DB_PATH)
+        try:
+            text, source = paper_fetch.get_or_fetch_text(c, paper["journal"], paper["entry_id"],
+                                                          paper["link"], paper["abstract"])
+        finally:
+            c.close()
+        if not text:   # no abstract anywhere and paywalled: judge the title, and say so
+            text, source = f"{paper['title']} (only the title is available)", "title_only"
+        final = llm.run_claude(build_prompt(profile, names, paper, text, source), model, SYSTEM_PROMPT)
+        return final, llm.extract_json_object((final or {}).get("result"))
 
-    results = dict(already_scored)
-    usage_limit_hit = None
+    scored = failed = 0
     try:
-        for i, cand in enumerate(todo, 1):
-            key = (cand["journal"], cand["entry_id"])
-            print(f"[{i}/{len(todo)}] {cand['title'][:80]}")
-            abstract = abstract_by_key.get(key, "")
-            text, source_label = paper_fetch.get_or_fetch_text(conn, key[0], key[1], cand["link"], abstract)
-            if not text:
-                print("  no text available -- skipping")
-                continue
-
-            prompt = build_prompt(preferences_text, cand, text, source_label)
-            try:
-                final = llm.run_claude(prompt, args.model, SYSTEM_PROMPT)
-            except llm.UsageLimitHit as e:
-                usage_limit_hit = e
-                break
-            if final is None:
-                print("  FAILED to score")
-                continue
-            parsed = llm.extract_json_object(final.get("result"))
-            if not parsed or "score" not in parsed:
-                print("  FAILED to parse score")
-                continue
+        for i, (paper, (final, parsed)) in enumerate(llm.run_parallel(todo, call, args.workers), 1):
             try:
                 score = max(0.0, min(2.0, float(parsed["score"])))
-            except (TypeError, ValueError):
-                print("  FAILED to parse score")
+            except (TypeError, ValueError, KeyError):
+                failed += 1
+                print(f"[{i}/{len(todo)}] FAILED  {paper['title'][:80]}")
                 continue
             why = (parsed.get("why") or "").strip()
-            tokens = llm.total_tokens(final.get("usage"))
-            tokens_note = f", {tokens} tokens" if tokens is not None else ""
-            print(f"  {score:.2f}{tokens_note} -- {why or '(no rationale returned)'}")
-            results[key] = {**cand, "sonnet_score": score, "sonnet_why": why, "sonnet_model": args.model, "sonnet_tokens": tokens}
+            tags = interests.clean_tags(parsed.get("fields"), names)
+            scored += 1
+            print(f"[{i}/{len(todo)}] {score:.2f}  {paper['title'][:60]}  [{', '.join(tags)}]  -- {why}")
+            if not args.dry_run:
+                store.record(conn, paper["journal"], paper["entry_id"], "score", model=model, score=score,
+                             why=why, fields=tags, tokens=llm.total_tokens((final or {}).get("usage")))
+    except llm.UsageLimitHit as e:
+        print(f"\nHit Claude's usage limit: {e.raw_message}. Scores so far are saved; re-run later to continue.")
     except KeyboardInterrupt:
-        print("\nInterrupted -- saving progress so far.")
+        print("\nInterrupted. Scores so far are saved.")
 
-    if usage_limit_hit:
-        resume_note = (
-            f", resuming {usage_limit_hit.reset_text}" if usage_limit_hit.reset_text
-            else " (resume time not stated -- try again later)"
-        )
-        print(f"\nHit Claude's usage limit: {usage_limit_hit.raw_message}{resume_note}.")
-        print("Stopping here -- everything scored so far is saved. Re-run this stage once the "
-              "limit resets; already-scored candidates are skipped automatically.")
-
+    rows = write_prioritized(conn, args.out_path)
     conn.close()
-
-    out_list = sorted(results.values(), key=lambda r: -r.get("sonnet_score", 0))
-    if args.dry_run:
-        print(f"\n[dry-run] would write {len(out_list)} scored candidates to {out_path}")
-    else:
-        out_path.write_text(json.dumps(out_list, indent=2, ensure_ascii=False), encoding="utf-8")
-        print(f"\nWrote {len(out_list)} scored candidates to {out_path}")
+    print(f"\n{scored} scored, {failed} failed this run. {len(rows)} recent scored papers -> {args.out_path}")
     return 0
 
 

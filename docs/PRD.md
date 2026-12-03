@@ -1,5 +1,12 @@
 # PRD — RSS Paper Triage
 
+> **Status (v0.2):** this is the original v1 design. The shipped pipeline differs: interest fields
+> (`config/interests.md`, extractable from a CV / publications / ORCID) drive a cold-start local model;
+> the daily chain is local model -> Haiku screen -> Sonnet score -> Notion ranking board -> morning audio
+> brief (Kokoro TTS) -> private YouTube playlist, with per-paper state in `store.py`. The Opus digest is an
+> optional extra (`digest-opus`). See README.md and CLAUDE.md for the current design.
+
+
 ## Problem
 
 Academic journal RSS/Atom feeds produce far more volume than any one reader can

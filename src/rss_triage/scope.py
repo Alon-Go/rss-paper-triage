@@ -31,9 +31,9 @@ from datetime import datetime, timezone
 
 from . import config
 
-if hasattr(sys.stdout, "reconfigure"):
-    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-    sys.stdin.reconfigure(encoding="utf-8", errors="replace")
+for _stream in (sys.stdout, sys.stdin):
+    if hasattr(_stream, "reconfigure"):
+        _stream.reconfigure(encoding="utf-8", errors="replace")
 
 AUTHORS_DISPLAY_MAX = 250  # some feeds (Tandfonline, ACM) pack full bios into
                            # the authors field; truncate for a readable prompt

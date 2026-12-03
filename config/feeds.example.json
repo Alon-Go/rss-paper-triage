@@ -414,5 +414,45 @@
     "verified": true,
     "note": "18 entries",
     "homepage": "http://journals.sagepub.com/home/mdm"
+  },
+  "arXiv cs.HC (Human-Computer Interaction)": {
+    "issn": "",
+    "publisher": "arXiv",
+    "rss_url": "https://rss.arxiv.org/rss/cs.HC",
+    "verified": true,
+    "note": "preprints, not peer reviewed; empty on weekends; high volume for cs.AI",
+    "homepage": "https://arxiv.org/list/cs.HC/recent"
+  },
+  "arXiv cs.CY (Computers and Society)": {
+    "issn": "",
+    "publisher": "arXiv",
+    "rss_url": "https://rss.arxiv.org/rss/cs.CY",
+    "verified": true,
+    "note": "preprints, not peer reviewed; empty on weekends; high volume for cs.AI",
+    "homepage": "https://arxiv.org/list/cs.CY/recent"
+  },
+  "arXiv cs.CL (Computation and Language)": {
+    "issn": "",
+    "publisher": "arXiv",
+    "rss_url": "https://rss.arxiv.org/rss/cs.CL",
+    "verified": true,
+    "note": "preprints, not peer reviewed; empty on weekends; high volume for cs.AI",
+    "homepage": "https://arxiv.org/list/cs.CL/recent"
+  },
+  "arXiv cs.AI (Artificial Intelligence)": {
+    "issn": "",
+    "publisher": "arXiv",
+    "rss_url": "https://rss.arxiv.org/rss/cs.AI",
+    "verified": true,
+    "note": "preprints, not peer reviewed; empty on weekends; high volume for cs.AI",
+    "homepage": "https://arxiv.org/list/cs.AI/recent"
+  },
+  "arXiv q-bio.NC (Neurons and Cognition)": {
+    "issn": "",
+    "publisher": "arXiv",
+    "rss_url": "https://rss.arxiv.org/rss/q-bio.NC",
+    "verified": true,
+    "note": "preprints, not peer reviewed; empty on weekends; high volume for cs.AI",
+    "homepage": "https://arxiv.org/list/q-bio.NC/recent"
   }
 }

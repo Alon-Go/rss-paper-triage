@@ -76,6 +76,8 @@ def _reconstruct_abstract(inverted_index) -> str | None:
 
 def _openalex_get(url: str) -> dict:
     contact = config.OPENALEX_CONTACT_EMAIL or "research@example.invalid"
+    if config.OPENALEX_API_KEY:
+        url += ("&" if "?" in url else "?") + "api_key=" + urllib.parse.quote(config.OPENALEX_API_KEY)
     req = urllib.request.Request(url, headers={"User-Agent": f"rss-paper-triage (mailto:{contact})"})
     with urllib.request.urlopen(req, timeout=15) as resp:
         return json.loads(resp.read().decode("utf-8"))
@@ -95,6 +97,8 @@ def _lookup_abstract_by_doi_or_title(title: str, link: str) -> str | None:
             if abstract:
                 return abstract
         except urllib.error.HTTPError as e:
+            if e.code == 429:
+                raise RateLimited()
             if e.code != 404:
                 print(f"  DOI lookup error ({e.code}) for {doi}", file=sys.stderr)
         except Exception as e:
@@ -111,6 +115,10 @@ def _lookup_abstract_by_doi_or_title(title: str, link: str) -> str | None:
         if _normalize_title(candidate.get("title")) != _normalize_title(title):
             return None  # not confident it's the same paper
         return _reconstruct_abstract(candidate.get("abstract_inverted_index"))
+    except urllib.error.HTTPError as e:
+        if e.code == 429:
+            raise RateLimited()
+        print(f"  Title search failed: {e}", file=sys.stderr)
     except Exception as e:
         print(f"  Title search failed: {e}", file=sys.stderr)
         return None
@@ -137,6 +145,9 @@ def run_enrich(args: argparse.Namespace) -> int:
             continue
 
         result = fetch_openalex(doi)
+        if result is None:   # rate limit / network: leave the row for a later run
+            print("  OpenAlex lookup failed (rate limit or network); stopping here, re-run later.")
+            break
         if result["topics"] or result["keywords"]:
             enriched += 1
         else:
@@ -169,31 +180,55 @@ def run_enrich(args: argparse.Namespace) -> int:
     return 0
 
 
+class RateLimited(Exception):
+    pass
+
+
+MAX_ATTEMPTS = 4   # a paper OpenAlex can't find is retried on later runs, then given up
+
+
 def run_abstracts(args: argparse.Namespace) -> int:
+    from datetime import datetime, timedelta, timezone
     db_path = args.db or config.DB_PATH
     con = sqlite3.connect(db_path)
     cur = con.cursor()
-    cur.execute("SELECT id, journal, title, link, summary FROM entries")
+    cur.execute("CREATE TABLE IF NOT EXISTS abstract_attempts (id INTEGER PRIMARY KEY, attempts INTEGER, last TEXT)")
+    where = ""
+    params: tuple = ()
+    if getattr(args, "days", None):
+        where = "WHERE e.fetched_at >= ?"
+        params = ((datetime.now(timezone.utc) - timedelta(days=args.days)).isoformat(),)
+    cur.execute(f"""SELECT e.id, e.journal, e.title, e.link, e.summary, e.abstract, COALESCE(a.attempts, 0)
+                    FROM entries e LEFT JOIN abstract_attempts a ON a.id = e.id {where}
+                    ORDER BY e.fetched_at DESC""", params)
     rows = cur.fetchall()
-
-    needs_backfill = [r for r in rows if len((r[4] or "").strip()) < ABSTRACT_MIN]
-    print(f"{len(rows)} total entries, {len(needs_backfill)} need backfill (summary < {ABSTRACT_MIN} chars)")
+    from .paper_fetch import real_abstract
+    needs_backfill = [r for r in rows if not real_abstract(r[4], r[5]) and r[6] < MAX_ATTEMPTS and r[2]]
+    print(f"{len(rows)} entries checked, {len(needs_backfill)} still need an abstract (newest first)")
 
     if args.limit:
         needs_backfill = needs_backfill[: args.limit]
         print(f"Limiting to {len(needs_backfill)} for this run")
 
     found, not_found = 0, 0
-    for i, (row_id, journal, title, link, old_summary) in enumerate(needs_backfill):
-        abstract = _lookup_abstract_by_doi_or_title(title, link)
+    now = datetime.now(timezone.utc).isoformat()
+    for i, (row_id, journal, title, link, old_summary, old_abstract, attempts) in enumerate(needs_backfill):
+        try:
+            abstract = _lookup_abstract_by_doi_or_title(title, link)
+        except RateLimited:
+            print("OpenAlex rate limit reached; stopping (not counted as misses). "
+                  "Set OPENALEX_API_KEY in .env for a budget of your own.")
+            break
         if abstract:
             found += 1
             print(f"[{i+1}/{len(needs_backfill)}] FOUND ({len(abstract)} chars): {title[:70]}")
             if not args.dry_run:
-                cur.execute("UPDATE entries SET summary = ? WHERE id = ?", (abstract, row_id))
+                cur.execute("UPDATE entries SET abstract = ? WHERE id = ?", (abstract, row_id))
         else:
             not_found += 1
             print(f"[{i+1}/{len(needs_backfill)}] miss: {title[:70]}")
+            if not args.dry_run:
+                cur.execute("INSERT OR REPLACE INTO abstract_attempts VALUES (?,?,?)", (row_id, attempts + 1, now))
         if not args.dry_run and i % 20 == 0:
             con.commit()
         time.sleep(args.delay)
@@ -201,7 +236,7 @@ def run_abstracts(args: argparse.Namespace) -> int:
     if not args.dry_run:
         con.commit()
     con.close()
-    print(f"\nDone. Found abstracts for {found}/{len(needs_backfill)} ({not_found} misses).")
+    print(f"\nDone. Found abstracts for {found} ({not_found} misses).")
     return 0
 
 
@@ -221,6 +256,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     abstracts_p.add_argument("--limit", type=int, default=None, help="only process this many entries (for testing)")
     abstracts_p.add_argument("--dry-run", action="store_true", help="don't write to the db")
     abstracts_p.add_argument("--delay", type=float, default=0.15, help="seconds between OpenAlex requests")
+    abstracts_p.add_argument("--days", type=int, default=None, help="only papers fetched in the last N days")
     abstracts_p.set_defaults(_mode_run=run_abstracts)
 
     for p in (enrich_p, abstracts_p):

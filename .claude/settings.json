@@ -1,0 +1,15 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(rss-triage doctor:*)",
+      "Bash(rss-triage interests --show)",
+      "Bash(.venv/Scripts/rss-triage doctor:*)",
+      "Bash(.venv/bin/rss-triage doctor:*)",
+      "Bash(pytest:*)"
+    ],
+    "deny": [
+      "Read(./.env)",
+      "Read(./.env.*)"
+    ]
+  }
+}
