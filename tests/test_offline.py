@@ -230,3 +230,17 @@ def test_extraction_uses_opus():
     import inspect
     assert interests.EXTRACT_MODEL == "opus"
     assert inspect.signature(interests.extract_fields).parameters["model"].default == "opus"
+
+
+def test_youtube_render_not_1fps(workspace, monkeypatch, tmp_path):
+    """1-fps uploads with minute-long GOPs stall in YouTube's player at 1:00 (2026-12)."""
+    from rss_triage import youtube
+    calls = []
+
+    def fake_run(cmd, **kw):
+        calls.append(cmd)
+        return argparse.Namespace(stdout="702.0\n")
+    monkeypatch.setattr(youtube.subprocess, "run", fake_run)
+    youtube.render_mp4(tmp_path / "brief.mp3")
+    ff = next(c for c in calls if c[0] == "ffmpeg")
+    assert ff[ff.index("-r") + 1] == "25" and ff[ff.index("-g") + 1] == "50"

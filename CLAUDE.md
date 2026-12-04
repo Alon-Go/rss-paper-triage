@@ -156,6 +156,12 @@ Conventions:
 - Prompts are inline in the stage modules (`build_prompt`). Interest fields
   and preferences are read fresh each run; no code change to retune.
 - Tests in `tests/` must stay offline (no network, no `claude` calls).
+- YouTube videos are encoded with `youtube.VIDEO_ENCODE`: 25 fps, a keyframe
+  every 2 s. Never go back to 1 fps: since ~2026-11-30 YouTube's player stops
+  1-fps videos (keyframes minutes apart) at 0:59-1:00, though the upload
+  processes at full length. If YouTube playback stalls again, check the
+  stored file first (`videos.list` `part=fileDetails`: `durationMs`,
+  `frameRateFps`) to tell a bad upload from a player problem.
 
 ## If the user changes or improves this repo
 

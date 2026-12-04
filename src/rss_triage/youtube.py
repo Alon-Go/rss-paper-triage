@@ -2,8 +2,8 @@
 """YouTube publishing (optional): the morning brief lands in a private playlist
 you can play from the YouTube app on your phone.
 
-YouTube rejects bare audio, so ffmpeg wraps the MP3 in a 1-fps still-colour
-video. Uploads are PRIVATE by default (settings youtube.privacy may be
+YouTube rejects bare audio, so ffmpeg wraps the MP3 in a 25-fps still-colour
+video (see VIDEO_ENCODE: 1-fps uploads stall in the YouTube player at 1:00). Uploads are PRIVATE by default (settings youtube.privacy may be
 "unlisted"). Each MP3 is uploaded once (data/youtube_uploads.json); a failed
 playlist step is retried next time without re-uploading.
 
@@ -164,6 +164,14 @@ def check() -> str | None:
 
 # ------------------------------------------------------------------ publish
 
+# Video encoding for the upload. Was 1 fps with x264's default GOP (a keyframe every 1-4 min): from
+# ~2026-11-30 YouTube's player stopped such videos at 0:59-1:00 although they processed at full length.
+# 25 fps + a keyframe every 2 s matches YouTube's upload spec; the colour source stays 1 fps and ffmpeg
+# duplicates frames on output, which costs little with -tune stillimage (~25 MB for 12 min).
+VIDEO_ENCODE = ["-c:v", "libx264", "-tune", "stillimage", "-pix_fmt", "yuv420p", "-r", "25", "-g", "50",
+                "-movflags", "+faststart"]
+
+
 def _seconds(mp3: Path) -> str:
     return subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(mp3)],
                           check=True, capture_output=True, text=True).stdout.strip()
@@ -172,11 +180,11 @@ def _seconds(mp3: Path) -> str:
 def render_mp4(mp3: Path) -> Path:
     out = Path(tempfile.gettempdir()) / (mp3.stem + ".mp4")
     color = config.settings()["youtube"]["color"]
-    # explicit -t: -shortest overshoots with a looped 1-fps image
+    # explicit -t: -shortest overshoots with a looped low-fps image
     subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi",
                     "-i", f"color=c={color}:s=1280x720:r=1", "-i", str(mp3), "-map", "0:v", "-map", "1:a",
-                    "-c:v", "libx264", "-tune", "stillimage", "-pix_fmt", "yuv420p", "-r", "1",
-                    "-c:a", "aac", "-b:a", "128k", "-t", _seconds(mp3), str(out)], check=True, capture_output=True)
+                    *VIDEO_ENCODE, "-c:a", "aac", "-b:a", "128k", "-t", _seconds(mp3), str(out)],
+                   check=True, capture_output=True)
     return out
 
 
